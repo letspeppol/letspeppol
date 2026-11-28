@@ -3,6 +3,8 @@ package org.letspeppol.proxy.config;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.letspeppol.proxy.repository.RegistryRepository;
+import org.letspeppol.proxy.repository.UblDocumentRepository;
+import org.letspeppol.proxy.service.UblDocumentReceiverService;
 import org.letspeppol.proxy.service.AccessPointServiceRegistry;
 import org.letspeppol.proxy.service.PhossService;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -23,6 +25,8 @@ class PhossConfigTest {
             .withBean(JdbcTemplate.class, () -> mock(JdbcTemplate.class))
             .withBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
             .withBean(RegistryRepository.class, () -> mock(RegistryRepository.class))
+            .withBean(UblDocumentRepository.class, () -> mock(UblDocumentRepository.class))
+            .withBean(UblDocumentReceiverService.class, () -> mock(UblDocumentReceiverService.class))
             .withBean(ObjectMapper.class, ObjectMapper::new);
 
     @Test

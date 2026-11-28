@@ -46,15 +46,19 @@ No certificate-validation exception was added to LetsPeppol.
 - Local send-only registration with C1 country stored in the registry. This does not
   create a public Peppol registration, alter SMP, or enable receiving. Existing
   companies are not automatically moved when the default provider changes.
+- Incoming Invoice polling through the existing receive scheduler and inbox service.
+  No webhook, forwarding secret, additional database table or scheduler is introduced.
+  Receiving is explicitly enabled through the existing registry settings API.
 
 ### Not implemented yet
 
 - Automatic SMP administration by `PhossService`: registration ownership, document/
-  process provisioning, receiving settings, SML coordination, safe deletion.
+  process provisioning, remote receiving activation, SML coordination, safe deletion.
   `dev/phoss/register-receiver.sh` is an explicit **local lab operator tool**, not the
   production registration implementation.
-- Incoming invoices in LetsPeppol's inbox. The AP still forwards to its original test
-  backend. Receiving-setting writes requesting `true` are rejected explicitly.
+- Live AS4-to-LetsPeppol receiving verification. The lab still forwards to its original
+  synchronous test backend, which already supplies C4 country reports. Its completed
+  documents are therefore not in the pending list used by the polling adapter.
 - Credit notes/self-billing transport and production readiness.
 
 ## Credentials and delivery safety
@@ -99,6 +103,77 @@ If the initial submission response is lost, or PHOSS succeeds on a later retry,
 status can still complete even if no successful receipt was captured by Proxy. For
 those cases inspect the AP's own transport evidence; a missing cached receipt is not
 an AS4 rejection.
+
+## Receiving by polling
+
+The existing receive scheduler calls `PhossService.receiveDocuments()` (default:
+every five minutes, `scheduler.receive.delay-ms`). Like the other providers, it
+uses a list → download → persist → acknowledge flow, authenticated with the existing
+server-side AP token:
+
+```text
+GET /api/inbound/missing-c4-country-code
+  -> eligible forwarded Invoice for a locally enabled PHOSS recipient
+GET /api/ops/inbound/{sbdhInstanceID}/payload
+  -> extract UBL and check SBDH instance/parties against the polled metadata
+  -> existing incoming-document persistence, backup and owner/linked-App inbox
+  -> after database commit:
+POST /api/inbound/report?sbdhInstanceID=...&c4CountryCode=...
+```
+
+PHOSS has no dedicated unread/mark-as-read inbox API. This adapter deliberately
+uses its **pending C4-country reporting handoff**, not an unbounded history scan.
+The country comes from the recipient's local registration. Successful reporting
+removes the transaction from the pending list; reporting-pending transactions are
+not eligible for normal PHOSS archival. This contract requires deployment ownership:
+**LetsPeppol must be the sole consumer responsible for supplying these C4 reports.**
+
+AP deployment prerequisites (not changed automatically by LetsPeppol):
+
+- Configure successful non-HTTP delivery/storage, such as PHOSS `filesystem`
+  forwarding, or another mode that leaves country reporting to LetsPeppol.
+  PHOSS still requires a forwarder; polling does not disable its forwarding lifecycle.
+- Leave `forwarding.c4countrycode.modes` empty and do not let another backend report
+  the country first. Auto-resolved or already-reported documents will not be polled.
+- Do not exclude these participants from PHOSS reporting: excluded transactions
+  do not enter this pending handoff. Retain payloads until import/report completes.
+- Provision and verify the receiver's SMP metadata, endpoint/certificate and
+  participant ownership. Enabling local settings does not perform these operations.
+
+For an existing PHOSS registration, the service-authorized
+`PUT /sapi/registry/settings?peppolId=...` with `{"receiveDocuments":true}` enables
+local import only after a configured country and Invoice SMP metadata are present.
+False disables new imports; reports for already committed documents can still finish.
+Null preserves the setting. No new environment variables are required. The SMP lookup
+is read-only, not proof of ownership or correct AP routing.
+
+Each import has an independent transaction and a recipient lock shared with settings
+updates and concurrent pollers. Existing AP-ID/hash metadata prevents duplicate inbox
+entries, including after no-archive downloads. If the AP report fails after commit,
+the next poll retries reporting without recreating the document. An already-reported
+HTTP 400 is reconciled against AP status and the expected country. Unsupported,
+rejected/deferred/unverified or unknown-recipient documents are not imported or
+acknowledged; disabled recipients cannot receive new imports. Failures leave the
+handoff pending and do not block other documents.
+Retain local document identity/hash metadata until the AP report succeeds. As with
+other providers, filesystem backups are not part of the database transaction.
+
+The APIs address payloads/reports by SBDH instance ID; an ambiguous ID at PHOSS needs
+operator reconciliation, not a guessed association. Monitor pending documents and
+import/report warnings. This is not a replacement for Peppol MLS/business acceptance.
+
+`PhossReceivingTest` covers real PostgreSQL transactions and HTTP polling against a
+local AP fixture: commit-before-report, retries, rollback, concurrent pollers, recipient
+isolation, payload checks and existing App inbox queries. It does not mutate the
+running PHOSS lab. A live pending-document import still requires the AP deployment
+prerequisites above; the synchronous test backend has deliberately been left intact.
+
+Pull implementation validation: **201 Proxy tests passed**, zero failures/errors/skips,
+and `bootJar` built successfully. Read-only checks against the running AP confirmed the
+pending API works with the existing token and currently returns zero items; preserved
+A→B inbound metadata already has a C4 country. The extractor also accepted that
+preserved real forwarded SBD with matching parties/instance. These checks are not a
+new live AS4-to-inbox import.
 
 ## Networking
 

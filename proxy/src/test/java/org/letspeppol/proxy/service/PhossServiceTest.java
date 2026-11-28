@@ -11,6 +11,8 @@ import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.exception.SendDocumentException;
 import org.letspeppol.proxy.model.*;
 import org.letspeppol.proxy.repository.RegistryRepository;
+import org.letspeppol.proxy.repository.UblDocumentRepository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.letspeppol.proxy.util.PhossEnvelope;
 import org.springframework.web.reactive.function.client.WebClient;
 import tools.jackson.databind.ObjectMapper;
@@ -63,7 +65,8 @@ class PhossServiceTest {
         when(registries.findById("9915:sender")).thenReturn(Optional.of(new Registry("9915:sender", AccessPoint.PHOSS,
                 Map.of("c1Country", "BE"))));
         service = new PhossService(client, store, registries, new ObjectMapper(),
-                new PhossSmpClient(new PhossConfig().phossSmpWebClient(base)));
+                new PhossSmpClient(new PhossConfig().phossSmpWebClient(base)),
+                mock(UblDocumentRepository.class), mock(UblDocumentReceiverService.class), mock(PlatformTransactionManager.class));
         document = invoice();
         saved = new PhossSubmissionStore.Submission(document.getId(), "test-instance", "fingerprint", Instant.now(), false, null, null);
         when(store.prepare(eq(document.getId()), anyString())).thenReturn(saved);

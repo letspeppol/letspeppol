@@ -31,6 +31,7 @@ public final class PhossEnvelope {
         var factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setAttribute("jdk.xml.maxElementDepth", "256");
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
         factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
@@ -81,19 +82,62 @@ public final class PhossEnvelope {
             scope(scopes, "PROCESSID", PROCESS_ID, "cenbii-procid-ubl");
             scope(scopes, "COUNTRY_C1", country, null);
             root.appendChild(sbd.importNode(invoice, true));
-            var factory = TransformerFactory.newInstance();
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
-            var writer = new StringWriter();
-            factory.newTransformer().transform(new DOMSource(sbd), new StreamResult(writer));
-            return writer.toString();
+            return serialize(root);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             // Do not echo the invoice, endpoints or XML parser diagnostics to callers/logs.
             throw new IllegalArgumentException("Cannot construct PHOSS invoice envelope");
         }
+    }
+
+    /** PHOSS handles AS4 security; bind its downloaded SBD to the polled identity and local inbox owner. */
+    public static String extractInvoice(String xml, String instanceId, String sender, String receiver) {
+        try {
+            Element root = parse(xml).getDocumentElement();
+            if (!SBD.equals(root.getNamespaceURI()) || !"StandardBusinessDocument".equals(root.getLocalName())) {
+                throw new IllegalArgumentException();
+            }
+            Element header = child(root, SBD, "StandardBusinessDocumentHeader");
+            Element invoice = child(root, INVOICE_NS, "Invoice");
+            if (!instanceId.equals(child(child(header, SBD, "DocumentIdentification"), SBD, "InstanceIdentifier").getTextContent().trim())
+                    || !sender.equals(child(child(header, SBD, "Sender"), SBD, "Identifier").getTextContent().trim())
+                    || !receiver.equals(child(child(header, SBD, "Receiver"), SBD, "Identifier").getTextContent().trim())
+                    || !CUSTOMIZATION.equals(text(invoice, "CustomizationID")) || !PROCESS_ID.equals(text(invoice, "ProfileID"))) {
+                throw new IllegalArgumentException();
+            }
+            String ubl = serialize(invoice);
+            var parties = UblParser.parsePeppolParties(ubl);
+            if (UblParser.parseDocumentType(ubl) != DocumentType.INVOICE
+                    || !sender.equals(parties.sender()) || !receiver.equals(parties.receiver())) {
+                throw new IllegalArgumentException();
+            }
+            return ubl;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid or mismatched PHOSS inbound invoice");
+        }
+    }
+
+    private static Element child(Element parent, String namespace, String name) {
+        Element found = null;
+        for (var n = parent.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n instanceof Element e && namespace.equals(e.getNamespaceURI()) && name.equals(e.getLocalName())) {
+                if (found != null) throw new IllegalArgumentException();
+                found = e;
+            }
+        }
+        if (found == null) throw new IllegalArgumentException();
+        return found;
+    }
+
+    private static String serialize(Element element) throws Exception {
+        var factory = TransformerFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+        var writer = new StringWriter();
+        factory.newTransformer().transform(new DOMSource(element), new StreamResult(writer));
+        return writer.toString();
     }
 
     public static void requireParticipant(String id) {

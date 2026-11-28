@@ -8,12 +8,17 @@ import org.letspeppol.proxy.dto.recommand.PeppolReceipt;
 import org.letspeppol.proxy.exception.ConflictException;
 import org.letspeppol.proxy.exception.SendDocumentException;
 import org.letspeppol.proxy.model.AccessPoint;
+import org.letspeppol.proxy.model.DocumentDirection;
 import org.letspeppol.proxy.model.Registry;
 import org.letspeppol.proxy.model.UblDocument;
 import org.letspeppol.proxy.repository.RegistryRepository;
+import org.letspeppol.proxy.repository.UblDocumentRepository;
 import org.letspeppol.proxy.util.HashUtil;
 import org.letspeppol.proxy.util.PhossEnvelope;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -22,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 public class PhossService implements AccessPointServiceInterface {
@@ -30,14 +36,23 @@ public class PhossService implements AccessPointServiceInterface {
     private final RegistryRepository registries;
     private final ObjectMapper json;
     private final PhossSmpClient smp;
+    private final UblDocumentRepository documents;
+    private final UblDocumentReceiverService receiver;
+    private final TransactionTemplate transactions;
 
     public PhossService(@Qualifier("phossApWebClient") WebClient ap, PhossSubmissionStore submissions,
-                        RegistryRepository registries, ObjectMapper json, PhossSmpClient smp) {
+                        RegistryRepository registries, ObjectMapper json, PhossSmpClient smp,
+                        UblDocumentRepository documents, UblDocumentReceiverService receiver,
+                        PlatformTransactionManager transactionManager) {
         this.ap = ap;
         this.submissions = submissions;
         this.registries = registries;
         this.json = json;
         this.smp = smp;
+        this.documents = documents;
+        this.receiver = receiver;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Override public AccessPoint getType() { return AccessPoint.PHOSS; }
@@ -66,14 +81,20 @@ public class PhossService implements AccessPointServiceInterface {
         return new PeppolSettings(false, smp.getInvoiceMetadata(peppolId) == null ? null : "Configured PHOSS SMP");
     }
 
-    @Override public PeppolSettings getSettings(Registry registry) { return new PeppolSettings(false); }
+    @Override public PeppolSettings getSettings(Registry registry) {
+        return new PeppolSettings(Boolean.TRUE.equals(registry.getReceiveDocuments()));
+    }
 
     @Override public PeppolSettings updateSettings(Registry registry, PeppolSettings settings) {
         if (Boolean.TRUE.equals(settings.receiveDocuments())) {
-            throw new ConflictException("PHOSS inbound forwarding and SMP administration are not configured");
+            receiverCountry(registry);
+            if (smp.getInvoiceMetadata(registry.getPeppolId()) == null) {
+                throw new ConflictException("PHOSS receiver has no invoice metadata in the configured SMP");
+            }
         }
-        registry.setReceiveDocuments(false);
-        return new PeppolSettings(false);
+        // This local switch does not provision SMP or prove participant ownership/routing.
+        if (settings.receiveDocuments() != null) registry.setReceiveDocuments(settings.receiveDocuments());
+        return getSettings(registry);
     }
 
     @Override
@@ -187,7 +208,98 @@ public class PhossService implements AccessPointServiceInterface {
         throw new UnsupportedOperationException("PHOSS uses authenticated status polling");
     }
     @Override public void receiveDocument(UblDocument document) {
-        throw new UnsupportedOperationException("PHOSS inbound forwarding is not configured");
+        throw new UnsupportedOperationException("PHOSS receives through authenticated API polling");
     }
-    @Override public void receiveDocuments() { /* Outbound-only: preserve the lab's existing test backend. */ }
+
+    /** PHOSS's pending C4 reports are the handoff queue; never rescan already-reported history. */
+    @Override public void receiveDocuments() {
+        final JsonNode pending;
+        try {
+            pending = ap.get().uri("/api/inbound/missing-c4-country-code")
+                    .retrieve().bodyToMono(JsonNode.class).block();
+            if (pending == null || !pending.isArray()) throw new IllegalStateException();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("PHOSS pending inbound documents unavailable");
+        }
+        for (JsonNode item : pending) {
+            try {
+                // A transaction per document: isolate failures and serialize with receiving settings/other pollers.
+                String country = transactions.execute(status -> receivePending(item));
+                if (country != null) reportReceived(item.path("sbdhInstanceID").asText(), country);
+            } catch (RuntimeException e) {
+                // Do not log raw HTTP/XML diagnostics. Unreported items remain pending for the next poll.
+                log.warn("PHOSS inbound transaction {} import/report failed; reconcile at AP or retry next poll",
+                        item.path("id").asText("").replaceAll("[^A-Za-z0-9._-]", "_"));
+            }
+        }
+    }
+
+    private String receivePending(JsonNode item) {
+        String verification = item.path("verificationResult").asText("");
+        if (!"forwarded".equals(item.path("status").asText())
+                || !(verification.isEmpty() || "passed".equals(verification))
+                || !item.path("c4CountryCode").asText("").isEmpty()
+                || !"pending".equals(item.path("reportingStatus").asText())
+                || !("busdox-docid-qns::" + PhossEnvelope.DOCUMENT_ID).equals(item.path("docTypeID").asText())
+                || !("cenbii-procid-ubl::" + PhossEnvelope.PROCESS_ID).equals(item.path("processID").asText())) return null;
+
+        String sender = item.path("senderID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
+        String recipient = item.path("receiverID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
+        PhossEnvelope.requireParticipant(sender);
+        PhossEnvelope.requireParticipant(recipient);
+        Registry registry = registries.findByIdForSettings(recipient).orElse(null);
+        if (registry == null || registry.getAccessPoint() != AccessPoint.PHOSS) return null;
+        String transactionId = item.path("id").asText("");
+        String instanceId = item.path("sbdhInstanceID").asText("");
+        if (transactionId.isBlank() || transactionId.length() > 255 || instanceId.isBlank()) {
+            throw new IllegalArgumentException("Missing PHOSS inbound identity");
+        }
+        Optional<UblDocument> existing = documents.findByAccessPointIdAndOwnerPeppolId(transactionId, recipient);
+        if (existing.isEmpty() && !Boolean.TRUE.equals(registry.getReceiveDocuments())) return null;
+        String country = receiverCountry(registry);
+        if (existing.isPresent()) {
+            requireSameIncoming(existing.get(), sender);
+            return country; // Previous commit succeeded but its AP report may have timed out.
+        }
+        String sbd = ap.get().uri("/api/ops/inbound/{id}/payload", instanceId)
+                .retrieve().bodyToMono(String.class).block();
+        String ubl = PhossEnvelope.extractInvoice(sbd, instanceId, sender, recipient);
+        existing = documents.findByHashAndOwnerPeppolId(HashUtil.sha256(ubl), recipient);
+        if (existing.isPresent()) {
+            requireSameIncoming(existing.get(), sender);
+            return country; // AP replay of an already stored payload, including no-archive downloads.
+        }
+        receiver.createAsReceived(sender, recipient, ubl, AccessPoint.PHOSS, transactionId,
+                () -> reportReceived(instanceId, country));
+        return null; // The existing receiver acknowledges new documents only after commit.
+    }
+
+    private void reportReceived(String instanceId, String country) {
+        try {
+            ap.post().uri(b -> b.path("/api/inbound/report").queryParam("sbdhInstanceID", instanceId)
+                            .queryParam("c4CountryCode", country).build())
+                    .retrieve().toBodilessEntity().block();
+        } catch (WebClientResponseException e) {
+            if (e.getStatusCode().value() != 400) throw e;
+            JsonNode status = ap.get().uri("/api/inbound/status/{id}", instanceId)
+                    .retrieve().bodyToMono(JsonNode.class).block();
+            if (status == null || !instanceId.equals(status.path("sbdhInstanceID").asText())
+                    || !country.equals(status.path("c4CountryCode").asText())) throw e;
+        }
+    }
+
+    private static void requireSameIncoming(UblDocument existing, String sender) {
+        if (existing.getDirection() != DocumentDirection.INCOMING || existing.getAccessPoint() != AccessPoint.PHOSS
+                || !sender.equals(existing.getPartnerPeppolId())) {
+            throw new ConflictException("PHOSS inbound identity conflicts with an existing document");
+        }
+    }
+
+    private static String receiverCountry(Registry registry) {
+        Object country = registry.getVariables() == null ? null : registry.getVariables().get("c1Country");
+        if (!(country instanceof String code) || !code.matches("[A-Z]{2}")) {
+            throw new ConflictException("PHOSS receiver country is not configured");
+        }
+        return code;
+    }
 }
