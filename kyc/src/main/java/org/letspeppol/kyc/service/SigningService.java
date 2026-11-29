@@ -23,7 +23,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
+import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.letspeppol.kyc.dto.*;
@@ -208,6 +211,25 @@ public class SigningService {
                 PDAcroForm form = doc.getDocumentCatalog().getAcroForm();
                 if (form == null)
                     throw new IllegalStateException("Template has no AcroForm fields");
+                // Embed a Unicode font before setValue(), which immediately generates appearances.
+                // AcroForm fonts must be fully embedded (not subsetted).
+                try (InputStream fontResource = new ClassPathResource(SIGNING_FONTS).getInputStream()) {
+                    PDType0Font font = PDType0Font.load(doc, fontResource, false);
+                    PDResources resources = form.getDefaultResources();
+                    if (resources == null) {
+                        resources = new PDResources();
+                        form.setDefaultResources(resources);
+                    }
+                    var fontName = resources.add(font);
+                    // Keep the template's 11-point black text; override field-level Helvetica DAs too.
+                    String appearance = "/" + fontName.getName() + " 11 Tf 0 g";
+                    form.setDefaultAppearance(appearance);
+                    for (var field : form.getFieldTree()) {
+                        if (field instanceof PDTextField textField) {
+                            textField.setDefaultAppearance(appearance);
+                        }
+                    }
+                }
                 form.getField("company").setValue(company);
                 form.getField("identification").setValue(IDENTIFICATION_CONTENT.formatted(company, address, companyNumber, title, representative));
                 form.getField("representative").setValue(representative);
@@ -272,7 +294,7 @@ public class SigningService {
         try (var in = res.getInputStream()) {
             byte[] ttf = in.readAllBytes();
             FontProgram fp = FontProgramFactory.createFont(ttf);
-            font = PdfFontFactory.createFont(fp, PdfEncodings.WINANSI);
+            font = PdfFontFactory.createFont(fp, PdfEncodings.IDENTITY_H);
         }
 
         var logoRes = new ClassPathResource(SIGNING_BACKGROUND_LOGO);
