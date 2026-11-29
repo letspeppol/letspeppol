@@ -1,7 +1,8 @@
 # PHOSS access-point integration
 
 Implemented on `feature/phoss-access-point`, based on `contributors` at `232d73fe`.
-The outbound local-lab milestone has passed real AS4 verification in both directions.
+Outbound and native-pull receiving have passed real isolated AS4 verification in both
+directions. Receiving requires a PHOSS build with the native REST pull feature.
 
 ## Architecture and scope
 
@@ -16,6 +17,10 @@ Browser / Corner 1
 Verified local transport:
 Proxy -> PHOSS AP -> signed/encrypted AS4 TEST loopback -> PHOSS AP receiver
       -> existing PHOSS HTTP test backend
+
+Verified native receiving (separate pull AP):
+Proxy -> PHOSS AP -> signed/encrypted AS4 TEST loopback -> native pull handoff
+      -> Proxy Invoice import/owner inbox -> explicit native ACK
 ```
 
 The live smoke tests call the **real Proxy backend** with signed test JWTs. They
@@ -46,9 +51,11 @@ No certificate-validation exception was added to LetsPeppol.
 - Local send-only registration with C1 country stored in the registry. This does not
   create a public Peppol registration, alter SMP, or enable receiving. Existing
   companies are not automatically moved when the default provider changes.
-- Incoming Invoice polling through the existing receive scheduler and inbox service.
-  No webhook, forwarding secret, additional database table or scheduler is introduced.
-  Receiving is explicitly enabled through the existing registry settings API.
+- Native-pull Incoming Invoice polling through the existing receive scheduler and
+  inbox service, with paginated discovery, AP-transaction-ID downloads and explicit
+  acknowledgement after commit. No webhook, forwarding secret, additional database
+  table or scheduler is introduced. Receiving is explicitly enabled through the
+  existing registry settings API.
 
 ### Not implemented yet
 
@@ -56,9 +63,6 @@ No certificate-validation exception was added to LetsPeppol.
   process provisioning, remote receiving activation, SML coordination, safe deletion.
   `dev/phoss/register-receiver.sh` is an explicit **local lab operator tool**, not the
   production registration implementation.
-- Live AS4-to-LetsPeppol receiving verification. The lab still forwards to its original
-  synchronous test backend, which already supplies C4 country reports. Its completed
-  documents are therefore not in the pending list used by the polling adapter.
 - Credit notes/self-billing transport and production readiness.
 
 ## Credentials and delivery safety
@@ -107,73 +111,89 @@ an AS4 rejection.
 ## Receiving by polling
 
 The existing receive scheduler calls `PhossService.receiveDocuments()` (default:
-every five minutes, `scheduler.receive.delay-ms`). Like the other providers, it
-uses a list → download → persist → acknowledge flow, authenticated with the existing
-server-side AP token:
+every five minutes, `scheduler.receive.delay-ms`). It uses the existing server-side
+`X-Token` credential and the **native REST pull contract**:
 
 ```text
-GET /api/inbound/missing-c4-country-code
-  -> eligible forwarded Invoice for a locally enabled PHOSS recipient
-GET /api/ops/inbound/{sbdhInstanceID}/payload
+GET /api/inbound/pull?limit=100[&cursor=...]
+  -> prepared forwarding Invoice for a locally enabled PHOSS recipient
+GET /api/inbound/pull/{transactionID}/payload
   -> extract UBL and check SBDH instance/parties against the polled metadata
-  -> existing incoming-document persistence, backup and owner/linked-App inbox
-  -> after database commit:
-POST /api/inbound/report?sbdhInstanceID=...&c4CountryCode=...
+  -> commit existing incoming-document persistence, backup and owner/linked-App inbox
+POST /api/inbound/pull/{transactionID}/ack
+  -> forwarded; delivery leaves the pending list
 ```
 
-PHOSS has no dedicated unread/mark-as-read inbox API. This adapter deliberately
-uses its **pending C4-country reporting handoff**, not an unbounded history scan.
-The country comes from the recipient's local registration. Successful reporting
-removes the transaction from the pending list; reporting-pending transactions are
-not eligible for normal PHOSS archival. This contract requires deployment ownership:
-**LetsPeppol must be the sole consumer responsible for supplying these C4 reports.**
+The metadata identity is uppercase **`ID`**, a canonical AP UUID, not the SBDH
+instance ID. Pages use exclusive ascending-UUID cursors, not arrival timestamps.
+Each polling traversal starts without a cursor and continues past unsupported or
+failed items. Acknowledging a cursor row does not invalidate the next page.
 
-AP deployment prerequisites (not changed automatically by LetsPeppol):
+### AP prerequisites
 
-- Configure successful non-HTTP delivery/storage, such as PHOSS `filesystem`
-  forwarding, or another mode that leaves country reporting to LetsPeppol.
-  PHOSS still requires a forwarder; polling does not disable its forwarding lifecycle.
-- Leave `forwarding.c4countrycode.modes` empty and do not let another backend report
-  the country first. Auto-resolved or already-reported documents will not be polled.
-- Do not exclude these participants from PHOSS reporting: excluded transactions
-  do not enter this pending handoff. Retain payloads until import/report completes.
-- Provision and verify the receiver's SMP metadata, endpoint/certificate and
-  participant ownership. Enabling local settings does not perform these operations.
+- Deploy a PHOSS build containing native REST pull and configure
+  `forwarding.mode=pull`. Validated here: native feature `efc43fb9`, combined with
+  local TEST-only trust support in integration build `cfe3457b` of
+  `0.15.0-SNAPSHOT`. A version/image label alone does not prove feature support.
+- Keep the AP API token privileged and server-side; use HTTPS outside the isolated
+  lab. The AP token is AP-wide, not tenant authorization. LetsPeppol routes imports
+  only to its locally registered PHOSS recipients.
+- Provision and verify receiver SMP metadata, endpoint/certificate and participant
+  ownership. Enabling local settings does not perform these operations.
+- Do not switch an AP with undrained push work into pull mode. The delivered AP does
+  not persist delivery mode per row: all instances sharing a database must use the
+  same mode, with traffic stopped and handoffs drained before a mode switch.
+
+An unavailable or disabled native API fails explicitly.
 
 For an existing PHOSS registration, the service-authorized
 `PUT /sapi/registry/settings?peppolId=...` with `{"receiveDocuments":true}` enables
-local import only after a configured country and Invoice SMP metadata are present.
-False disables new imports; reports for already committed documents can still finish.
-Null preserves the setting. No new environment variables are required. The SMP lookup
-is read-only, not proof of ownership or correct AP routing.
+local import only after Invoice SMP metadata is present. False disables new imports;
+ACK for an already committed AP identity can still
+finish. Null preserves the setting. No new production environment variables are
+required. The SMP lookup is read-only, not proof of ownership or correct AP routing.
+
+### Commit and retries
 
 Each import has an independent transaction and a recipient lock shared with settings
-updates and concurrent pollers. Existing AP-ID/hash metadata prevents duplicate inbox
-entries, including after no-archive downloads. If the AP report fails after commit,
-the next poll retries reporting without recreating the document. An already-reported
-HTTP 400 is reconciled against AP status and the expected country. Unsupported,
-rejected/deferred/unverified or unknown-recipient documents are not imported or
-acknowledged; disabled recipients cannot receive new imports. Failures leave the
-handoff pending and do not block other documents.
-Retain local document identity/hash metadata until the AP report succeeds. As with
-other providers, filesystem backups are not part of the database transaction.
+updates and concurrent pollers. HTTP completion work starts only after that
+transaction commits. Existing AP-ID/hash metadata prevents duplicate inbox entries,
+backups or balance decrements, including after no-archive downloads. A replay with
+a different AP identity but identical stored UBL hash also reuses the existing inbox
+entry. Retain local identity/hash metadata while handoffs may still be replayed.
 
-The APIs address payloads/reports by SBDH instance ID; an ambiguous ID at PHOSS needs
-operator reconciliation, not a guessed association. Monitor pending documents and
-import/report warnings. This is not a replacement for Peppol MLS/business acceptance.
+Only native ACK consumes delivery. Payload and ACK always use the AP transaction ID.
+If ACK fails, a later poll retries completion without creating another document.
+An ACK response lost after AP commit does not cause a resubmission or another import.
 
-`PhossReceivingTest` covers real PostgreSQL transactions and HTTP polling against a
-local AP fixture: commit-before-report, retries, rollback, concurrent pollers, recipient
-isolation, payload checks and existing App inbox queries. It does not mutate the
-running PHOSS lab. A live pending-document import still requires the AP deployment
-prerequisites above; the synchronous test backend has deliberately been left intact.
+Unsupported, rejected/deferred/unverified or unknown-recipient documents are not
+imported or acknowledged. Disabled recipients cannot receive new imports. Failures
+remain pending and do not block subsequent documents/pages. Monitor pending age and
+sanitized import/ACK warnings; a poison item is not silently discarded.
 
-Pull implementation validation: **201 Proxy tests passed**, zero failures/errors/skips,
-and `bootJar` built successfully. Read-only checks against the running AP confirmed the
-pending API works with the existing token and currently returns zero items; preserved
-A→B inbound metadata already has a C4 country. The extractor also accepted that
-preserved real forwarded SBD with matching parties/instance. These checks are not a
-new live AS4-to-inbox import.
+AS4 Receipt confirms AP transport acceptance, not C4 import/business acceptance.
+The AP keeps unacknowledged deliveries in `forwarding`, outside normal archival.
+After ACK, the AP's normal completion, archival and retention rules apply. The
+validated AP guarantees atomic/idempotent delivery completion, **not crash-safe
+exactly-once completion effects**: a crash after its status commit may omit callbacks
+or secondary dispatch, and repeated ACK does not repair them.
+Follow the AP's documented operator reconciliation procedure. Filesystem backups also
+remain outside LetsPeppol's database transaction, as with the other providers.
+
+### Validation
+
+**212 Proxy tests passed**, zero failures/errors/skips. `PhossReceivingTest` uses
+actual PostgreSQL transactions and an HTTP native-contract fixture, covering
+commit-before-ACK, rollback, ACK retries, concurrency, no-archive, pagination,
+identity conflicts, API failures, XML checks and owner/linked-App inbox queries.
+
+Live tests passed in both directions: real Proxy submission, correlated AS4 Receipt,
+repeatable payload download, matching authenticated owner inbox, native ACK and
+non-owner rejection. Proxy restart preserved identities and completion times;
+identical-UBL replay reused the existing inbox entry. Both receiving flags remain
+enabled and polling is restored to five minutes. The original AP/SMP/backend,
+certificates, registrations and evidence remain intact. App/browser/KYC and public
+Peppol interoperability were not exercised.
 
 ## Networking
 
@@ -192,6 +212,11 @@ Two opt-in setups are supplied:
    Proxy database, an internal JWT fixture and the real Proxy. Only Proxy also joins
    `phoss-local`. It publishes **no host ports** and does not replace any PHOSS
    container. State lives in `.devenv/state/phoss-test/` and a separate Docker volume.
+
+The standalone helper also supports `native-smoke` for a native-pull AP. Set
+`PHOSS_AP_URL` to that AP, use its own private token file, and optionally set
+`PHOSS_PROXY_JAR` to an immutable built artifact. The Compose-only
+`SCHEDULER_RECEIVE_DELAY` override can shorten a bounded test; restore 300000 afterwards.
 
 Both retain `phoss-local` as internal. Attaching a dual-network backend expands the
 lab trust boundary, even without publishing ports; this attachment was explicitly
@@ -242,6 +267,40 @@ For the two new receivers created in this session:
 sg docker -c "docker exec letspeppol-phoss-test-proxy-1 java --class-path '/support/libs/*' /support/LabSupport.java smoke /state/evidence/a-b-$RUN_ID 9915:letspeppol-lab-a 9915:letspeppol-lab-b"
 sg docker -c "docker exec letspeppol-phoss-test-proxy-1 java --class-path '/support/libs/*' /support/LabSupport.java smoke /state/evidence/b-a-$RUN_ID 9915:letspeppol-lab-b 9915:letspeppol-lab-a"
 ```
+
+### RUN — Native receiving smoke test
+
+Use an already deployed native-pull AP and its own private token. Do not redirect
+the original AP or overwrite the Proxy's mounted artifact. The recorded local run
+has a private Compose env file with `PHOSS_AP_URL=http://ap-pull:8080`, token-file,
+sample and immutable JAR paths, and the restored five-minute polling interval:
+
+```bash
+export PHOSS_NATIVE_ENV_FILE="$PWD/.devenv/state/phoss-test/native-pull-ack-only-20261129T064417Z/proxy.env"
+sg docker -c 'docker compose --env-file "$PHOSS_NATIVE_ENV_FILE" -f dev/phoss/compose.yml up -d --no-deps proxy'
+export RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+sg docker -c "docker exec letspeppol-phoss-test-proxy-1 java --class-path '/support/libs/*' /support/LabSupport.java native-smoke /state/evidence/native-a-b-$RUN_ID 9915:letspeppol-pull-a 9915:letspeppol-pull-b"
+```
+
+For another machine/run, provide an equivalent private env file and reviewed native
+AP deployment rather than copying credentials or assuming this local path exists.
+The helper temporarily disables local receiving to prove AS4 completes before C4
+ACK, then enables it, waits up to six minutes for owner inbox import, verifies native
+ACK, retries ACK, checks the single persisted AP identity and rejects non-owner
+retrieval. It never changes SMP or AP forwarding configuration. It registers/resets
+local fixture companies and may also collect retained deliveries for the enabled
+recipient: use it only against this isolated test fixture. After bidirectional runs,
+check both receiving flags; registering a sender resets its local receiving flag.
+
+Current ACK-only evidence is under
+`.devenv/state/phoss-test/evidence/native-pull-ack-only-20261129T064417Z-{a-b,b-a}/`.
+The earlier native run is preserved under
+`.devenv/state/phoss-test/evidence/native-pull-20261129T002441Z-{a-b,b-a}/`.
+It includes submitted/inbox UBL, correlated Receipt, pending/completed snapshots and
+before/after-Proxy-restart audits. The initial audit incorrectly expected a separate
+inbox row for every AP handoff; the retained identical-UBL replay was subsequently
+verified and the final audit correctly asserts four distinct invoices for five
+acknowledged handoffs. Initial diagnostic logs were preserved, not presented as passes.
 
 ### DO — Add a new local receiver, only when needed
 
@@ -299,7 +358,7 @@ output remains preserved. Separate clean final runs above prove Receipt/content
 matching; they are not confused with those recovery attempts.
 
 The original AP/SMP/backend/DB containers, certificate material, forwarding endpoint,
-existing receiver and historical evidence were preserved. PHOSS source edits remain
-uncommitted and untouched. The standalone test stack remains available. Stopping it
+existing receiver and historical evidence were preserved. At that historical outbound milestone, the separate PHOSS source edits were
+uncommitted and untouched; the local certificate work is now committed as `1c51ad7`. The standalone test stack remains available. Stopping it
 without deleting volumes preserves its database; do not use `down -v`, clear the
 backend, remove registrations or rotate keys as cleanup.

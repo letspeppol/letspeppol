@@ -35,12 +35,13 @@ public class LabSupport {
     static final String SBD = "http://www.unece.org/cefact/namespaces/StandardBusinessDocumentHeader";
     static final String EB = "http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/";
     static final String ISSUER = "https://kyc.phoss.test";
+    static final String AP = System.getenv().getOrDefault("PHOSS_AP_URL", "http://ap:8080");
 
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
             case "serve" -> serve();
-            case "smoke" -> smoke(Path.of(args[1]), args[2], args[3]);
-            default -> throw new IllegalArgumentException("serve | smoke <evidence-dir> <sender> <receiver>");
+            case "smoke", "native-smoke" -> smoke(Path.of(args[1]), args[2], args[3], "native-smoke".equals(args[0]));
+            default -> throw new IllegalArgumentException("serve | smoke | native-smoke <evidence-dir> <sender> <receiver>");
         }
     }
 
@@ -72,7 +73,7 @@ public class LabSupport {
         System.out.println("LOCAL TEST ONLY: JWT fixture listening on internal network port 8080");
     }
 
-    static void smoke(Path evidence, String sender, String receiver) throws Exception {
+    static void smoke(Path evidence, String sender, String receiver, boolean nativePull) throws Exception {
         require(!sender.equals(receiver), "Distinct participants required: otherwise Proxy bypasses the AP");
         require(sender.matches("9915:[A-Za-z0-9._-]+") && receiver.matches("9915:[A-Za-z0-9._-]+"), "Only local 9915 test participants are supported");
         require(!Files.exists(evidence), "Use a fresh evidence directory; never overwrite previous results");
@@ -80,7 +81,7 @@ public class LabSupport {
         String documentId = "busdox-docid-qns::" + INVOICE + "::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1";
         String metadata = request("GET", "http://smp:8080/" + encode("iso6523-actorid-upis::" + receiver)
                 + "/services/" + encode(documentId), null, null, null);
-        require(metadata.contains("http://ap:8080/as4"), "Receiver must advertise the existing local AP");
+        require(metadata.contains(AP + "/as4"), "Receiver must advertise the configured local AP");
         Files.writeString(evidence.resolve("smp-metadata.xml"), metadata);
         String token = request("GET", "http://auth:8080/token?" + encode(sender), null, null, null);
         String proxy = "http://localhost:8086";
@@ -95,6 +96,14 @@ public class LabSupport {
                 "application/json", "{\"name\":\"Local PHOSS integration sender\",\"country\":\"GB\",\"language\":\"en\"}");
         Files.writeString(evidence.resolve("registration.json"), registration);
         require("PHOSS".equals(JSON.readTree(registration).path("accessPoint").asText()), "Sender must use PHOSS");
+        if (nativePull) {
+            String receiverToken = request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null);
+            var settings = HTTP.send(HttpRequest.newBuilder(URI.create(proxy + "/sapi/registry/settings?peppolId=" + encode(receiver)))
+                    .header("Authorization", "Bearer " + receiverToken).GET().build(), HttpResponse.BodyHandlers.ofString());
+            require(settings.statusCode() == 200 || settings.statusCode() == 404, "Receiver settings must be accessible or not yet registered");
+            if (settings.statusCode() == 200) request("PUT", proxy + "/sapi/registry/settings?peppolId=" + encode(receiver), receiverToken,
+                    "application/json", "{\"receiveDocuments\":false}");
+        }
 
         Document sample = parse(Files.readString(Path.of("/support/sample.xml")));
         Document invoice = parse("<Invoice xmlns=\"" + INVOICE + "\"/>");
@@ -128,7 +137,7 @@ public class LabSupport {
         require("PHOSS".equals(delivery.path("accessPoint").asText()), "Must use PHOSS, not Proxy LOOPBACK");
         String instanceId = delivery.path("accessPointId").asText();
         String apToken = Files.readString(Path.of("/run/secrets/phoss-token")).strip();
-        var apRequest = HttpRequest.newBuilder(URI.create("http://ap:8080/api/outbound/status/" + encode(instanceId)))
+        var apRequest = HttpRequest.newBuilder(URI.create(AP + "/api/outbound/status/" + encode(instanceId)))
                 .header("X-Token", apToken).GET().build();
         var apResult = HTTP.send(apRequest, HttpResponse.BodyHandlers.ofString());
         require(apResult.statusCode() == 200, "AP status must be available");
@@ -149,6 +158,10 @@ public class LabSupport {
         Document receipt = parse(signal);
         require(receipt.getElementsByTagNameNS(EB, "Receipt").getLength() == 1, "AS4 Receipt must exist");
         require(messageId.equals(receipt.getElementsByTagNameNS(EB, "RefToMessageId").item(0).getTextContent()), "Receipt must refer to sent AS4 message");
+        if (nativePull) {
+            nativeInbox(evidence, sender, receiver, invoice, uuid, instanceId, messageId);
+            return;
+        }
         JsonNode documents = JSON.readTree(request("GET", "http://testbackend:8888/api/documents", null, null, null));
         Files.writeString(evidence.resolve("backend-documents.json"), JSON.writeValueAsString(documents));
         JsonNode list = documents.isArray() ? documents : documents.path("documents");
@@ -171,6 +184,78 @@ public class LabSupport {
                 + "\nas4=" + messageId + "\nbackend=" + matched + "\n";
         Files.writeString(evidence.resolve("result.txt"), result);
         System.out.println(result);
+    }
+
+    static void nativeInbox(Path evidence, String sender, String receiver, Document invoice,
+                            String outgoingId, String instanceId, String messageId) throws Exception {
+        String pending = apRequest("GET", "/api/inbound/pull?limit=100");
+        Files.writeString(evidence.resolve("pending-before-import.json"), pending);
+        JsonNode item = null;
+        for (JsonNode candidate : JSON.readTree(pending).path("items")) {
+            if (instanceId.equals(candidate.path("sbdhInstanceID").asText())) item = candidate;
+        }
+        require(item != null && "forwarding".equals(item.path("status").asText()), "Sent AS4 must be pending before local receiving is enabled");
+        String transactionId = item.path("ID").asText();
+        String payload = apRequest("GET", "/api/inbound/pull/" + transactionId + "/payload");
+        require(payload.equals(apRequest("GET", "/api/inbound/pull/" + transactionId + "/payload")), "Repeated downloads must match");
+        require(canonical(invoice.getDocumentElement()).equals(canonical(parse(payload).getElementsByTagNameNS(INVOICE, "Invoice").item(0))), "Pending UBL must match submission");
+        Files.writeString(evidence.resolve("received-sbd.xml"), payload);
+        String receiverToken = request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null);
+        String proxy = "http://localhost:8086";
+        request("POST", proxy + "/sapi/registry?peppolId=" + encode(receiver), receiverToken,
+                "application/json", "{\"name\":\"Native pull test receiver\",\"country\":\"BE\",\"language\":\"en\"}");
+        request("PUT", proxy + "/sapi/registry/settings?peppolId=" + encode(receiver), receiverToken,
+                "application/json", "{\"receiveDocuments\":true}");
+        JsonNode received = null;
+        JsonNode completed = null;
+        for (int i = 0; i < 360; i++) { // Includes the normal five-minute receive interval.
+            String inbox = request("GET", proxy + "/sapi/document", receiverToken, null, null);
+            for (JsonNode candidate : JSON.readTree(inbox)) {
+                if (candidate.path("ubl").asText("").contains(child(invoice.getDocumentElement(), CBC, "ID").getTextContent())) {
+                    received = candidate;
+                }
+            }
+            completed = JSON.readTree(apRequest("GET", "/api/inbound/status/" + encode(instanceId) + "?includeArchive=true"));
+            if (received != null && "forwarded".equals(completed.path("status").asText())) {
+                Files.writeString(evidence.resolve("owner-inbox.json"), inbox);
+                break;
+            }
+            Thread.sleep(1000);
+        }
+        require(received != null && "forwarded".equals(completed.path("status").asText()), "Owner inbox and native ACK must complete");
+        require("INCOMING".equals(received.path("direction").asText()) && receiver.equals(received.path("ownerPeppolId").asText())
+                && sender.equals(received.path("partnerPeppolId").asText()), "Inbox parties and direction must match");
+        require(canonical(invoice.getDocumentElement()).equals(canonical(parse(received.path("ubl").asText()).getDocumentElement())), "Owner inbox UBL must match");
+        Files.writeString(evidence.resolve("ap-inbound-completed.json"), JSON.writeValueAsString(completed));
+        String senderToken = request("GET", "http://auth:8080/token?" + encode(sender), null, null, null);
+        var notOwner = HTTP.send(HttpRequest.newBuilder(URI.create(proxy + "/sapi/document/" + received.path("id").asText()))
+                .header("Authorization", "Bearer " + senderToken).GET().build(), HttpResponse.BodyHandlers.ofString());
+        require(notOwner.statusCode() == 404, "A different owner must not retrieve this incoming document");
+        for (int i = 0; i < 2; i++) {
+            JsonNode retry = JSON.readTree(apRequest("POST", "/api/inbound/pull/" + transactionId + "/ack"));
+            require(completed.path("completedDT").equals(retry.path("completedDT")), "Repeated ACK must keep completion identity");
+        }
+        try (Connection connection = DriverManager.getConnection("jdbc:postgresql://db:5432/proxy", "proxy", "local-phoss-test-only");
+             PreparedStatement query = connection.prepareStatement("SELECT id FROM proxy.ubl_document WHERE owner_peppol_id = ? AND access_point_id = ? AND direction = 'INCOMING'")) {
+            query.setString(1, receiver); query.setString(2, transactionId);
+            try (ResultSet rows = query.executeQuery()) {
+                require(rows.next() && rows.getObject(1).toString().equals(received.path("id").asText()) && !rows.next(), "Exactly one durable inbox row must use the AP transaction ID");
+            }
+        }
+        String result = "PASS: Proxy outbound -> correlated AS4 Receipt -> native pull -> authenticated owner inbox -> native ACK\n"
+                + "sender=" + sender + " receiver=" + receiver + "\noutgoing=" + outgoingId
+                + "\nincoming=" + received.path("id").asText() + "\nap=" + transactionId + "\nsbdh=" + instanceId + "\nas4=" + messageId + "\n";
+        Files.writeString(evidence.resolve("result.txt"), result);
+        System.out.println(result);
+    }
+
+    static String apRequest(String method, String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(AP + path)).timeout(Duration.ofMinutes(1))
+                .header("X-Token", Files.readString(Path.of("/run/secrets/phoss-token")).strip())
+                .method(method, HttpRequest.BodyPublishers.noBody()).build();
+        var response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        require(response.statusCode() == 200, "AP " + method + " " + path + " failed HTTP " + response.statusCode());
+        return response.body();
     }
 
     static String request(String method, String url, String token, String contentType, String body) throws Exception {

@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-/** Actual HTTP polling and PostgreSQL inbox transactions; never calls or modifies the PHOSS lab. */
+/** Delivered native pull contract over HTTP and actual PostgreSQL inbox transactions; no live lab calls. */
 @SpringBootTest(properties = {
         "e-invoice.organisation.api-key=", "scrada.company-key=", "scrada.api-key=",
         "recommand.api-key=", "recommand.api-secret=", "phoss.enabled=true"
@@ -40,15 +40,19 @@ class PhossReceivingTest {
     private static final String RECIPIENT = "9915:poll-test-recipient";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final List<Map<String, Object>> PENDING = new CopyOnWriteArrayList<>();
+    private static final Map<String, Map<String, Object>> COMPLETED = new ConcurrentHashMap<>();
     private static final Map<String, String> PAYLOADS = new ConcurrentHashMap<>();
     private static final List<String> REQUESTS = new CopyOnWriteArrayList<>();
-    private static final AtomicInteger FAILED_REPORTS = new AtomicInteger();
-    private static final AtomicBoolean COMMITTED_AT_REPORT = new AtomicBoolean();
+    private static final AtomicInteger FAILED_ACKS = new AtomicInteger();
+    private static final AtomicInteger PAGE_SIZE = new AtomicInteger(100);
+    private static final AtomicBoolean COMMITTED_AT_ACK = new AtomicBoolean();
+    private static final AtomicBoolean LOST_ACK_RESPONSE = new AtomicBoolean();
     private static HttpServer server;
     private static Path tokenFile;
-    private static volatile Runnable onReport = () -> {};
+    private static volatile Runnable onAck = () -> {};
     private static volatile int smpStatus;
-    private static volatile String reportedCountry;
+    private static volatile String pageOverride;
+    private static volatile int pageStatus;
 
     @DynamicPropertySource
     static void api(DynamicPropertyRegistry properties) throws Exception {
@@ -58,32 +62,56 @@ class PhossReceivingTest {
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             REQUESTS.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            Map<String, String> query = new HashMap<>();
+            if (exchange.getRequestURI().getRawQuery() != null) {
+                for (String part : exchange.getRequestURI().getRawQuery().split("&")) {
+                    String[] pair = part.split("=", 2);
+                    query.put(pair[0], URLDecoder.decode(pair[1], StandardCharsets.UTF_8));
+                }
+            }
             int code = 200;
             String body = "{}";
             if (!"poll-test-only-server-secret".equals(exchange.getRequestHeaders().getFirst("X-Token"))
                     && path.startsWith("/api/")) {
                 code = 401;
-            } else if (path.equals("/api/inbound/missing-c4-country-code")) {
-                body = JSON.writeValueAsString(PENDING);
-            } else if (path.startsWith("/api/ops/inbound/")) {
-                body = PAYLOADS.get(path.substring("/api/ops/inbound/".length(), path.lastIndexOf("/payload")));
-                if (body == null) { code = 404; body = "payload missing"; }
-            } else if (path.equals("/api/inbound/report")) {
-                onReport.run();
-                String instance = Arrays.stream(exchange.getRequestURI().getRawQuery().split("&"))
-                        .filter(p -> p.startsWith("sbdhInstanceID=")).findFirst().orElseThrow().substring("sbdhInstanceID=".length());
-                instance = URLDecoder.decode(instance, StandardCharsets.UTF_8);
-                String id = instance;
-                if (FAILED_REPORTS.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+            } else if (path.equals("/api/inbound/pull")) {
+                var rows = PENDING.stream().filter(p -> !query.containsKey("cursor")
+                                || p.getOrDefault("ID", "").toString().compareTo(query.get("cursor")) > 0)
+                        .sorted(Comparator.comparing(p -> p.getOrDefault("ID", "").toString())).toList();
+                int limit = Math.min(PAGE_SIZE.get(), Integer.parseInt(query.get("limit")));
+                Map<String, Object> page = new HashMap<>();
+                page.put("items", rows.subList(0, Math.min(rows.size(), limit)));
+                page.put("nextCursor", rows.size() > limit ? rows.get(limit - 1).get("ID") : null);
+                code = pageStatus;
+                body = pageOverride == null ? JSON.writeValueAsString(page) : pageOverride;
+            } else if (path.startsWith("/api/inbound/pull/") && path.endsWith("/payload")) {
+                String id = path.substring("/api/inbound/pull/".length(), path.lastIndexOf('/'));
+                body = PAYLOADS.get(id);
+                if (COMPLETED.containsKey(id)) { code = 409; body = "no longer pending"; }
+                else if (body == null) { code = 404; body = "payload missing"; }
+            } else if (path.startsWith("/api/inbound/pull/") && path.endsWith("/ack")) {
+                onAck.run();
+                String id = path.substring("/api/inbound/pull/".length(), path.lastIndexOf('/'));
+                if (!exchange.getRequestMethod().equals("POST") || exchange.getRequestBody().readAllBytes().length != 0) {
+                    code = 400;
+                } else if (FAILED_ACKS.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     code = 503; body = "private provider diagnostics";
-                } else if (PENDING.removeIf(p -> id.equals(p.get("sbdhInstanceID")))) {
-                    reportedCountry = "BE";
                 } else {
-                    code = 400; // Concurrent poller or a response lost after successful reporting.
+                    synchronized (COMPLETED) {
+                        if (!COMPLETED.containsKey(id)) {
+                            var row = PENDING.stream().filter(p -> id.equals(p.get("ID"))).findFirst().orElseThrow();
+                            var completed = new HashMap<>(row);
+                            completed.put("status", "forwarded");
+                            completed.put("completedDT", "2026-11-29T00:00:00Z");
+                            COMPLETED.put(id, completed);
+                            PENDING.remove(row);
+                        }
+                        body = JSON.writeValueAsString(COMPLETED.get(id));
+                    }
+                    if (LOST_ACK_RESPONSE.getAndSet(false)) { code = 503; body = "response lost after commit"; }
                 }
-            } else if (path.startsWith("/api/inbound/status/")) {
-                body = JSON.writeValueAsString(Map.of("sbdhInstanceID", path.substring("/api/inbound/status/".length()),
-                        "c4CountryCode", Objects.toString(reportedCountry, "")));
+            } else if (path.startsWith("/api/")) {
+                code = 404;
             } else {
                 code = smpStatus;
                 body = "<SignedServiceMetadata/>";
@@ -110,16 +138,20 @@ class PhossReceivingTest {
     @Autowired AppLinkRepository links;
     @Autowired UblDocumentReceiverService receiver;
     @Autowired JdbcTemplate jdbc;
+    @Autowired BalanceService balance;
     @MockitoBean Scheduler scheduler;
     @MockitoBean BackupService backups;
     private UUID app;
+    private long balanceBefore;
 
     @BeforeEach void prepare() {
         cleanup();
-        PENDING.clear(); PAYLOADS.clear(); REQUESTS.clear(); FAILED_REPORTS.set(0);
-        COMMITTED_AT_REPORT.set(false); reportedCountry = null; smpStatus = 200;
-        onReport = () -> COMMITTED_AT_REPORT.set(countDocuments() > 0);
-        Registry registry = new Registry(RECIPIENT, AccessPoint.PHOSS, Map.of("c1Country", "BE"));
+        PENDING.clear(); COMPLETED.clear(); PAYLOADS.clear(); REQUESTS.clear();
+        FAILED_ACKS.set(0); PAGE_SIZE.set(100); LOST_ACK_RESPONSE.set(false);
+        COMMITTED_AT_ACK.set(false); smpStatus = 200; pageOverride = null;
+        pageStatus = 200; balanceBefore = balance.get();
+        onAck = () -> COMMITTED_AT_ACK.set(countDocuments() > 0);
+        Registry registry = new Registry(RECIPIENT, AccessPoint.PHOSS, Map.of());
         registry.setReceiveDocuments(true);
         registries.saveAndFlush(registry);
         app = UUID.randomUUID();
@@ -133,18 +165,19 @@ class PhossReceivingTest {
         jdbc.update("DELETE FROM proxy.registry WHERE peppol_id = ?", RECIPIENT);
     }
 
-    @Test void pollsDownloadsCommitsAndReportsBeforeExposingTheExistingLinkedAppInbox() {
+    @Test void pollsDownloadsCommitsAndAcknowledgesThroughTheExistingLinkedAppInbox() {
         phoss.receiveDocuments();
-        assertThat(REQUESTS).containsExactly("GET /api/inbound/missing-c4-country-code",
-                "GET /api/ops/inbound/one/payload", "POST /api/inbound/report?sbdhInstanceID=one&c4CountryCode=BE");
-        assertThat(COMMITTED_AT_REPORT).isTrue();
+        assertThat(REQUESTS).containsExactly("GET /api/inbound/pull?limit=100",
+                "GET /api/inbound/pull/" + transactionId("one") + "/payload",
+                "POST /api/inbound/pull/" + transactionId("one") + "/ack");
+        assertThat(COMMITTED_AT_ACK).isTrue();
         assertThat(PENDING).isEmpty();
         var inbox = receiver.findAllNew(RECIPIENT, 100);
         assertThat(inbox).hasSize(1);
         assertThat(receiver.findAllNewByAppLink(app, 100)).extracting(d -> d.id()).containsExactly(inbox.getFirst().id());
         var saved = documents.findById(inbox.getFirst().id()).orElseThrow();
         assertThat(saved.getAccessPoint()).isEqualTo(AccessPoint.PHOSS);
-        assertThat(saved.getAccessPointId()).isEqualTo("transaction-one");
+        assertThat(saved.getAccessPointId()).isEqualTo(transactionId("one"));
         assertThat(saved.getDirection()).isEqualTo(DocumentDirection.INCOMING);
         assertThat(saved.getPartnerPeppolId()).isEqualTo(SENDER);
         assertThat(saved.getUbl()).contains("example &amp; special").doesNotContain("StandardBusinessDocumentHeader");
@@ -153,8 +186,8 @@ class PhossReceivingTest {
         verify(backups, times(1)).backupFile(any());
     }
 
-    @Test void failedReportRetriesWithoutRecreatingANoArchiveDocumentEvenAfterReceivingIsDisabled() {
-        FAILED_REPORTS.set(1);
+    @Test void failedAckRetriesWithoutRecreatingANoArchiveDocumentEvenAfterReceivingIsDisabled() {
+        FAILED_ACKS.set(1);
         phoss.receiveDocuments();
         assertThat(PENDING).hasSize(1);
         UUID id = receiver.findAllNew(RECIPIENT, 100).getFirst().id();
@@ -162,56 +195,106 @@ class PhossReceivingTest {
         registryService.updateSettings(RECIPIENT, new PeppolSettings(false));
         REQUESTS.clear();
         phoss.receiveDocuments();
-        assertThat(REQUESTS).hasSize(2).noneMatch(r -> r.endsWith("/payload"));
+        assertThat(REQUESTS).containsExactly("GET /api/inbound/pull?limit=100",
+                "POST /api/inbound/pull/" + transactionId("one") + "/ack");
         assertThat(PENDING).isEmpty();
         assertThat(countDocuments()).isEqualTo(1);
         assertThat(documents.findById(id).orElseThrow().getUbl()).isNull();
+        assertThat(balance.get()).isEqualTo(balanceBefore - 1);
         verify(backups, times(1)).backupFile(any());
     }
 
-    @Test void backupFailureRollsBackWithoutReportingAndDoesNotBlockAnotherDocument() {
+    @Test void backupFailureRollsBackWithoutAcknowledgementAndDoesNotBlockAnotherDocument() {
         pending("two");
         doThrow(new IllegalStateException("fixture failure")).doNothing().when(backups).backupFile(any());
         phoss.receiveDocuments();
         assertThat(countDocuments()).isEqualTo(1);
-        assertThat(PENDING).extracting(p -> p.get("id")).containsExactly("transaction-one");
-        assertThat(REQUESTS).noneMatch(r -> r.contains("sbdhInstanceID=one"));
+        assertThat(PENDING).extracting(p -> p.get("ID")).containsExactly(transactionId("one"));
+        assertThat(REQUESTS).noneMatch(r -> r.equals("POST /api/inbound/pull/" + transactionId("one") + "/ack"));
         phoss.receiveDocuments();
         assertThat(countDocuments()).isEqualTo(2);
         assertThat(PENDING).isEmpty();
     }
 
-    @Test void apReplayWithAnotherTransactionAndInstanceReusesTheExistingPayload() {
+    @Test void apReplayWithAnotherTransactionAndInstanceReusesTheExistingNoArchivePayloadHash() {
         phoss.receiveDocuments();
+        receiver.downloaded(List.of(receiver.findAllNew(RECIPIENT, 100).getFirst().id()), RECIPIENT, true);
         pending("two");
-        PAYLOADS.put("two", PAYLOADS.get("two").replace("example &amp; special-two", "example &amp; special"));
+        PAYLOADS.computeIfPresent(transactionId("two"), (id, xml) -> xml.replace("example &amp; special-two", "example &amp; special"));
         phoss.receiveDocuments();
         assertThat(countDocuments()).isEqualTo(1);
         assertThat(PENDING).isEmpty();
+        assertThat(COMPLETED).hasSize(2);
         verify(backups, times(1)).backupFile(any());
     }
 
-    @Test void concurrentPollersCreateOneDocumentAndCanReconcileAnAlreadyReportedCountry() {
+    @Test void concurrentPollersCreateOneDocumentAndIdempotentlyAcknowledge() {
         var first = CompletableFuture.runAsync(phoss::receiveDocuments);
         var second = CompletableFuture.runAsync(phoss::receiveDocuments);
         CompletableFuture.allOf(first, second).join();
         assertThat(countDocuments()).isEqualTo(1);
         assertThat(PENDING).isEmpty();
+        assertThat(COMPLETED).hasSize(1);
         verify(backups, times(1)).backupFile(any());
     }
 
-    @Test void reconcilesAReportThatWasAlreadyAcceptedByTheAp() {
-        onReport = () -> { PENDING.clear(); reportedCountry = "BE"; };
+    @Test void lostSuccessfulAckResponseNeverCausesAnotherImport() {
+        LOST_ACK_RESPONSE.set(true);
+        phoss.receiveDocuments();
+        assertThat(PENDING).isEmpty();
+        assertThat(COMPLETED).hasSize(1);
         phoss.receiveDocuments();
         assertThat(countDocuments()).isEqualTo(1);
-        assertThat(REQUESTS).contains("GET /api/inbound/status/one");
+        verify(backups, times(1)).backupFile(any());
+    }
+
+    @Test void paginatesPastUnsupportedAndFailedItemsEvenWhenCursorRowsAreAcknowledged() {
+        PAGE_SIZE.set(1);
+        PENDING.getFirst().put("docTypeID", "unsupported");
+        pending("two"); pending("three");
+        phoss.receiveDocuments();
+        assertThat(countDocuments()).isEqualTo(2);
+        assertThat(PENDING).extracting(p -> p.get("ID")).containsExactly(transactionId("one"));
+        assertThat(REQUESTS).contains("GET /api/inbound/pull?limit=100&cursor=" + transactionId("two"));
+        REQUESTS.clear();
+        PENDING.getFirst().put("docTypeID", "busdox-docid-qns::" + PhossEnvelope.DOCUMENT_ID);
+        phoss.receiveDocuments();
+        assertThat(REQUESTS.getFirst()).isEqualTo("GET /api/inbound/pull?limit=100");
+        assertThat(countDocuments()).isEqualTo(3);
         assertThat(PENDING).isEmpty();
     }
 
-    @Test void acceptsForwardedDocumentsWhenNoBusinessVerifierWasConfiguredAtTheAp() {
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "{}", "{\"items\":[],\"nextCursor\":\"invalid\"}",
+            "{\"items\":[],\"nextCursor\":\"00000000-0000-0000-0000-000000000001\"}"})
+    void refusesMalformedPagesWithoutImporting(String body) {
+        pageOverride = body;
+        assertThatThrownBy(phoss::receiveDocuments).isInstanceOf(IllegalStateException.class)
+                .hasMessage("PHOSS native pull page unavailable or invalid");
+        assertThat(countDocuments()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 404, 409, 500})
+    void failsClosedWhenNativePullIsUnavailable(int status) {
+        pageStatus = status;
+        assertThatThrownBy(phoss::receiveDocuments).isInstanceOf(IllegalStateException.class)
+                .hasMessage("PHOSS native pull page unavailable or invalid").hasNoCause();
+        assertThat(REQUESTS).containsExactly("GET /api/inbound/pull?limit=100");
+        assertThat(countDocuments()).isZero();
+    }
+
+    @Test void refusesANonAdvancingCursorInsteadOfPollingForever() {
+        PENDING.getFirst().put("docTypeID", "unsupported");
+        pageOverride = JSON.writeValueAsString(Map.of("items", PENDING, "nextCursor", transactionId("one")));
+        assertThatThrownBy(phoss::receiveDocuments).isInstanceOf(IllegalStateException.class);
+        assertThat(REQUESTS).hasSize(2);
+        assertThat(countDocuments()).isZero();
+    }
+
+    @Test void acceptsPreparedDocumentsWhenNoBusinessVerifierWasConfiguredAtTheAp() {
         var metadata = new HashMap<>(PENDING.getFirst());
         metadata.put("verificationResult", null);
-        metadata.put("c4CountryCode", null);
         PENDING.set(0, metadata);
         phoss.receiveDocuments();
         assertThat(countDocuments()).isEqualTo(1);
@@ -233,7 +316,8 @@ class PhossReceivingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unknown-recipient", "disabled", "other-provider", "missing-country", "rejected", "unverified", "verification_deferred", "already-reported", "unsupported-document", "identity-collision"})
+    @ValueSource(strings = {"unknown-recipient", "disabled", "other-provider", "rejected", "unverified",
+            "verification_deferred", "forwarded", "unsupported-document", "identity-collision", "lowercase-id", "bad-id"})
     void leavesUnacceptableOrUnownedDocumentsPending(String reason) {
         var item = PENDING.getFirst();
         var registry = registries.findById(RECIPIENT).orElseThrow();
@@ -241,16 +325,16 @@ class PhossReceivingTest {
             case "unknown-recipient" -> item.put("receiverID", "iso6523-actorid-upis::9915:unowned");
             case "disabled" -> registry.setReceiveDocuments(false);
             case "other-provider" -> registry.setAccessPoint(AccessPoint.RECOMMAND);
-            case "missing-country" -> registry.setVariables(Map.of());
             case "rejected", "unverified" -> item.put("verificationResult", reason);
-            case "verification_deferred" -> item.put("status", reason);
-            case "already-reported" -> item.put("c4CountryCode", "BE");
+            case "verification_deferred", "forwarded" -> item.put("status", reason);
             case "unsupported-document" -> item.put("docTypeID", "unsupported");
+            case "lowercase-id" -> item.put("id", item.remove("ID"));
+            case "bad-id" -> item.put("ID", "not-a-uuid");
             case "identity-collision" -> {
                 var outgoing = PhossServiceTest.invoice();
                 outgoing.setOwnerPeppolId(RECIPIENT);
                 outgoing.setAccessPoint(AccessPoint.PHOSS);
-                outgoing.setAccessPointId("transaction-one");
+                outgoing.setAccessPointId(transactionId("one"));
                 outgoing.setHash(org.letspeppol.proxy.util.HashUtil.sha256(outgoing.getUbl()));
                 outgoing.setDownloadCount(0);
                 documents.saveAndFlush(outgoing);
@@ -258,7 +342,7 @@ class PhossReceivingTest {
         }
         registries.saveAndFlush(registry);
         phoss.receiveDocuments();
-        assertThat(REQUESTS).containsExactly("GET /api/inbound/missing-c4-country-code");
+        assertThat(REQUESTS).containsExactly("GET /api/inbound/pull?limit=100");
         assertThat(PENDING).hasSize(1);
         assertThat(receiver.findAllNew(RECIPIENT, 100)).noneMatch(d -> d.direction() == DocumentDirection.INCOMING);
         verifyNoInteractions(backups);
@@ -266,9 +350,9 @@ class PhossReceivingTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"instance", "parties", "doctype", "depth", "duplicate-payload", "malformed"})
-    void refusesInvalidOrMismatchedDownloadedPayloadsWithoutReporting(String reason) {
-        String xml = PAYLOADS.get("one");
-        PAYLOADS.put("one", switch (reason) {
+    void refusesInvalidOrMismatchedDownloadedPayloadsWithoutAcknowledging(String reason) {
+        String xml = PAYLOADS.get(transactionId("one"));
+        PAYLOADS.put(transactionId("one"), switch (reason) {
             case "instance" -> xml.replace(">one<", ">wrong<");
             case "parties" -> xml.replace("poll-test-recipient", "different-recipient");
             case "doctype" -> "<!DOCTYPE Invoice [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>" + xml;
@@ -283,11 +367,15 @@ class PhossReceivingTest {
         assertThat(REQUESTS).noneMatch(r -> r.startsWith("POST "));
     }
 
+    private static String transactionId(String instance) {
+        return new UUID(0, switch (instance) { case "one" -> 1; case "two" -> 2; default -> 3; }).toString();
+    }
+
     private static void pending(String instance) {
-        Map<String, Object> row = new ConcurrentHashMap<>(Map.of("id", "transaction-" + instance,
+        Map<String, Object> row = new ConcurrentHashMap<>(Map.of("ID", transactionId(instance),
                 "sbdhInstanceID", instance, "senderID", "iso6523-actorid-upis::" + SENDER,
-                "receiverID", "iso6523-actorid-upis::" + RECIPIENT, "status", "forwarded",
-                "reportingStatus", "pending", "verificationResult", "passed",
+                "receiverID", "iso6523-actorid-upis::" + RECIPIENT, "status", "forwarding",
+                "verificationResult", "passed",
                 "docTypeID", "busdox-docid-qns::" + PhossEnvelope.DOCUMENT_ID,
                 "processID", "cenbii-procid-ubl::" + PhossEnvelope.PROCESS_ID));
         PENDING.add(row);
@@ -296,7 +384,7 @@ class PhossReceivingTest {
         invoice.setUbl(invoice.getUbl().replace(">sender<", ">poll-test-sender<")
                 .replace(">receiver<", ">poll-test-recipient<")
                 .replace("example &amp; special", "one".equals(instance) ? "example &amp; special" : "example &amp; special-" + instance));
-        PAYLOADS.put(instance, PhossEnvelope.create(invoice, instance, invoice.getCreatedOn(), "GB"));
+        PAYLOADS.put(transactionId(instance), PhossEnvelope.create(invoice, instance, invoice.getCreatedOn(), "GB"));
     }
 
     private int countDocuments() {

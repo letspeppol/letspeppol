@@ -49,11 +49,12 @@ availability without claiming that LetsPeppol receiving is enabled. It does not
 expose AP credentials or internal SMP URLs in its response.
 
 PHOSS registration is initially a local **send-only association**, not public SMP
-registration. The settings API can enable local Invoice polling after checking country
-and existing SMP metadata. The operator must provision ownership/routing and leave
-PHOSS C4-country reporting to LetsPeppol; the adapter does not administer SMP/SML.
+registration. The settings API can enable local Invoice polling after checking
+existing SMP metadata. The operator must provision ownership/routing and deploy
+PHOSS with native REST pull as its primary forwarding mode. The adapter does not
+administer SMP/SML.
 See the [PHOSS integration guide](./phoss-access-point.md#receiving-by-polling) for the
-pending-document contract and the unchanged local-lab forwarding configuration.
+native list/download/ACK contract and the separately preserved HTTP-backend lab.
 Focused proof: [`PhossServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossServiceTest.java).
 
 Return to the [API network flow guide](./api-network-flows.md).

@@ -41,16 +41,17 @@ services:
       OAUTH2_AUDIENCE: letspeppol-api
       PEPPOL_ACCESS_POINT: PHOSS
       PHOSS_ENABLED: 'true'
-      PHOSS_AP_URL: http://ap:8080
+      PHOSS_AP_URL: ${PHOSS_AP_URL:-http://ap:8080}
       PHOSS_SMP_URL: http://smp:8080
       PHOSS_TOKEN_FILE: /run/secrets/phoss-token
       E_INVOICE_ORGANISATION_API_KEY: ''
       SCRADA_COMPANY_KEY: ''
       SCHEDULER_SYNC_DELAY: '1000'
       SCHEDULER_SEND_DELAY: '1000'
+      SCHEDULER_RECEIVE_DELAY: ${SCHEDULER_RECEIVE_DELAY:-300000}
       BACKUP_DATA_DIR: /state/backup
     volumes:
-      - ../../proxy/build/libs/proxy.jar:/proxy.jar:ro
+      - ${PHOSS_PROXY_JAR:-../../proxy/build/libs/proxy.jar}:/proxy.jar:ro
       - ${PHOSS_TOKEN_FILE:?Set PHOSS_TOKEN_FILE to a local secret file}:/run/secrets/phoss-token:ro
       - ./LabSupport.java:/support/LabSupport.java:ro
       - ../../proxy/build/phoss-lab-libs:/support/libs:ro

@@ -28,6 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 public class PhossService implements AccessPointServiceInterface {
@@ -87,7 +88,6 @@ public class PhossService implements AccessPointServiceInterface {
 
     @Override public PeppolSettings updateSettings(Registry registry, PeppolSettings settings) {
         if (Boolean.TRUE.equals(settings.receiveDocuments())) {
-            receiverCountry(registry);
             if (smp.getInvoiceMetadata(registry.getPeppolId()) == null) {
                 throw new ConflictException("PHOSS receiver has no invoice metadata in the configured SMP");
             }
@@ -211,80 +211,92 @@ public class PhossService implements AccessPointServiceInterface {
         throw new UnsupportedOperationException("PHOSS receives through authenticated API polling");
     }
 
-    /** PHOSS's pending C4 reports are the handoff queue; never rescan already-reported history. */
+    /** Native pull only: every traversal starts afresh; UUID cursors are not arrival watermarks. */
     @Override public void receiveDocuments() {
-        final JsonNode pending;
-        try {
-            pending = ap.get().uri("/api/inbound/missing-c4-country-code")
-                    .retrieve().bodyToMono(JsonNode.class).block();
-            if (pending == null || !pending.isArray()) throw new IllegalStateException();
-        } catch (RuntimeException e) {
-            throw new IllegalStateException("PHOSS pending inbound documents unavailable");
-        }
-        for (JsonNode item : pending) {
+        String cursor = null;
+        do {
+            final JsonNode page;
+            final String next;
             try {
-                // A transaction per document: isolate failures and serialize with receiving settings/other pollers.
-                String country = transactions.execute(status -> receivePending(item));
-                if (country != null) reportReceived(item.path("sbdhInstanceID").asText(), country);
+                String after = cursor;
+                page = ap.get().uri(b -> {
+                    b.path("/api/inbound/pull").queryParam("limit", 100);
+                    if (after != null) b.queryParam("cursor", after);
+                    return b.build();
+                }).retrieve().bodyToMono(JsonNode.class).block();
+                if (page == null || !page.path("items").isArray() || !page.has("nextCursor")) {
+                    throw new IllegalStateException();
+                }
+                next = page.path("nextCursor").isNull() ? null : requireTransactionId(page.path("nextCursor").asText());
+                if (next != null && (page.path("items").isEmpty()
+                        || !next.equals(page.path("items").get(page.path("items").size() - 1).path("ID").asText())
+                        || (cursor != null && next.compareTo(cursor) <= 0))) throw new IllegalStateException();
             } catch (RuntimeException e) {
-                // Do not log raw HTTP/XML diagnostics. Unreported items remain pending for the next poll.
-                log.warn("PHOSS inbound transaction {} import/report failed; reconcile at AP or retry next poll",
-                        item.path("id").asText("").replaceAll("[^A-Za-z0-9._-]", "_"));
+                throw new IllegalStateException("PHOSS native pull page unavailable or invalid");
             }
-        }
+            for (JsonNode item : page.path("items")) {
+                try {
+                    // A transaction per document: isolate failures and serialize with settings/other pollers.
+                    if (Boolean.TRUE.equals(transactions.execute(status -> receivePending(item)))) acknowledgeReceived(item);
+                } catch (RuntimeException e) {
+                    // No raw HTTP/XML diagnostics. Failed items are revisited on the next traversal.
+                    String id = item.path("ID").asText("");
+                    log.warn("PHOSS inbound transaction {} import/ack failed; reconcile at AP or retry next poll",
+                            id.matches("[a-f0-9-]{36}") ? id : "<invalid>");
+                }
+            }
+            cursor = next;
+        } while (cursor != null);
     }
 
-    private String receivePending(JsonNode item) {
+    private boolean receivePending(JsonNode item) {
         String verification = item.path("verificationResult").asText("");
-        if (!"forwarded".equals(item.path("status").asText())
+        if (!"forwarding".equals(item.path("status").asText())
                 || !(verification.isEmpty() || "passed".equals(verification))
-                || !item.path("c4CountryCode").asText("").isEmpty()
-                || !"pending".equals(item.path("reportingStatus").asText())
                 || !("busdox-docid-qns::" + PhossEnvelope.DOCUMENT_ID).equals(item.path("docTypeID").asText())
-                || !("cenbii-procid-ubl::" + PhossEnvelope.PROCESS_ID).equals(item.path("processID").asText())) return null;
+                || !("cenbii-procid-ubl::" + PhossEnvelope.PROCESS_ID).equals(item.path("processID").asText())) return false;
 
         String sender = item.path("senderID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
         String recipient = item.path("receiverID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
         PhossEnvelope.requireParticipant(sender);
         PhossEnvelope.requireParticipant(recipient);
         Registry registry = registries.findByIdForSettings(recipient).orElse(null);
-        if (registry == null || registry.getAccessPoint() != AccessPoint.PHOSS) return null;
-        String transactionId = item.path("id").asText("");
+        if (registry == null || registry.getAccessPoint() != AccessPoint.PHOSS) return false;
+        String transactionId = requireTransactionId(item.path("ID").asText(""));
         String instanceId = item.path("sbdhInstanceID").asText("");
-        if (transactionId.isBlank() || transactionId.length() > 255 || instanceId.isBlank()) {
+        if (instanceId.isBlank() || instanceId.length() > 255) {
             throw new IllegalArgumentException("Missing PHOSS inbound identity");
         }
         Optional<UblDocument> existing = documents.findByAccessPointIdAndOwnerPeppolId(transactionId, recipient);
-        if (existing.isEmpty() && !Boolean.TRUE.equals(registry.getReceiveDocuments())) return null;
-        String country = receiverCountry(registry);
+        if (existing.isEmpty() && !Boolean.TRUE.equals(registry.getReceiveDocuments())) return false;
         if (existing.isPresent()) {
             requireSameIncoming(existing.get(), sender);
-            return country; // Previous commit succeeded but its AP report may have timed out.
+            return true; // Previous commit succeeded but its AP acknowledgement may have timed out.
         }
-        String sbd = ap.get().uri("/api/ops/inbound/{id}/payload", instanceId)
+        String sbd = ap.get().uri("/api/inbound/pull/{id}/payload", transactionId)
                 .retrieve().bodyToMono(String.class).block();
         String ubl = PhossEnvelope.extractInvoice(sbd, instanceId, sender, recipient);
         existing = documents.findByHashAndOwnerPeppolId(HashUtil.sha256(ubl), recipient);
         if (existing.isPresent()) {
             requireSameIncoming(existing.get(), sender);
-            return country; // AP replay of an already stored payload, including no-archive downloads.
+            return true; // AP replay of an already stored payload, including no-archive downloads.
         }
-        receiver.createAsReceived(sender, recipient, ubl, AccessPoint.PHOSS, transactionId,
-                () -> reportReceived(instanceId, country));
-        return null; // The existing receiver acknowledges new documents only after commit.
+        receiver.createAsReceived(sender, recipient, ubl, AccessPoint.PHOSS, transactionId, () -> {});
+        return true; // TransactionTemplate commits (including receiver callbacks) before ACK.
     }
 
-    private void reportReceived(String instanceId, String country) {
-        try {
-            ap.post().uri(b -> b.path("/api/inbound/report").queryParam("sbdhInstanceID", instanceId)
-                            .queryParam("c4CountryCode", country).build())
-                    .retrieve().toBodilessEntity().block();
-        } catch (WebClientResponseException e) {
-            if (e.getStatusCode().value() != 400) throw e;
-            JsonNode status = ap.get().uri("/api/inbound/status/{id}", instanceId)
-                    .retrieve().bodyToMono(JsonNode.class).block();
-            if (status == null || !instanceId.equals(status.path("sbdhInstanceID").asText())
-                    || !country.equals(status.path("c4CountryCode").asText())) throw e;
+    private static String requireTransactionId(String id) {
+        if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid PHOSS transaction ID");
+        return id;
+    }
+
+    private void acknowledgeReceived(JsonNode item) {
+        JsonNode completed = ap.post().uri("/api/inbound/pull/{id}/ack", item.path("ID").asText())
+                .retrieve().bodyToMono(JsonNode.class).block();
+        if (completed == null || !item.path("ID").asText().equals(completed.path("ID").asText())
+                || !item.path("sbdhInstanceID").asText().equals(completed.path("sbdhInstanceID").asText())
+                || !"forwarded".equals(completed.path("status").asText())) {
+            throw new IllegalStateException("PHOSS acknowledgement response mismatch");
         }
     }
 
@@ -295,11 +307,4 @@ public class PhossService implements AccessPointServiceInterface {
         }
     }
 
-    private static String receiverCountry(Registry registry) {
-        Object country = registry.getVariables() == null ? null : registry.getVariables().get("c1Country");
-        if (!(country instanceof String code) || !code.matches("[A-Z]{2}")) {
-            throw new ConflictException("PHOSS receiver country is not configured");
-        }
-        return code;
-    }
 }
