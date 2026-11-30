@@ -331,6 +331,9 @@
   "error": {
     "account_not_found": "Er is geen account gevonden voor dit e-mailadres.",
     "account_not_verified": "Uw account is nog niet geverifieerd. Verifieer uw e-mailadres voordat u inlogt.",
+    "contract-prepare-too-many-requests": "Te veel pogingen om het contract te ondertekenen. Wacht enkele minuten en probeer het opnieuw.",
+    "contract_text_too_long": "De bedrijfsgegevens zijn te lang om op het contract te passen. Neem contact op met support via support@letspeppol.org.",
+    "contract_unsupported_characters": "De bedrijfsgegevens of uw naam bevatten tekens die niet op het contract kunnen worden afgedrukt. Neem contact op met support via support@letspeppol.org.",
     "DUPLICATE_REQUEST": "Deze aanvraag is al verwerkt.",
     "login-failed": "Inloggen mislukt",
     "no_ownership": "Dit account is niet aan een bedrijf gekoppeld.",

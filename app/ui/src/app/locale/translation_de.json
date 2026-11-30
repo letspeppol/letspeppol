@@ -331,6 +331,9 @@
   "error": {
     "account_not_found": "Für diese E-Mail-Adresse wurde kein Konto gefunden.",
     "account_not_verified": "Ihr Konto wurde noch nicht bestätigt. Bitte bestätigen Sie Ihre E-Mail-Adresse, bevor Sie sich anmelden.",
+    "contract-prepare-too-many-requests": "Zu viele Versuche, den Vertrag zu unterzeichnen. Bitte warten Sie einige Minuten und versuchen Sie es erneut.",
+    "contract_text_too_long": "Die Unternehmensdaten sind zu lang für den Vertrag. Bitte wenden Sie sich an den Support unter support@letspeppol.org.",
+    "contract_unsupported_characters": "Die Unternehmensdaten oder Ihr Name enthalten Zeichen, die nicht auf dem Vertrag gedruckt werden können. Bitte wenden Sie sich an den Support unter support@letspeppol.org.",
     "DUPLICATE_REQUEST": "Diese Anfrage wurde bereits verarbeitet.",
     "login-failed": "Anmeldung fehlgeschlagen",
     "no_ownership": "Dieses Konto ist mit keinem Unternehmen verknüpft.",

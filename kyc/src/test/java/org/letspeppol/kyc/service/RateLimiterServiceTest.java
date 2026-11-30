@@ -59,4 +59,15 @@ class RateLimiterServiceTest {
         s.checkPasswordReset("d@example.com");
         assertThrows(TooManyRequestsException.class, () -> s.checkPasswordReset("d@example.com"));
     }
+
+    @Test
+    void contractPreparationUsesItsOwnBudget() {
+        RateLimiterService s = newLimiter(10, 300, 10, 3600);
+        ReflectionTestUtils.setField(s, "contractPrepareMax", 2);
+        ReflectionTestUtils.setField(s, "contractPrepareWindowSeconds", 3600L);
+        s.checkContractPreparation();
+        s.checkContractPreparation();
+        assertThrows(TooManyRequestsException.class, s::checkContractPreparation);
+        assertDoesNotThrow(() -> s.checkLogin("e@example.com"));
+    }
 }

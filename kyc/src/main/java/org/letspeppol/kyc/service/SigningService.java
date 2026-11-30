@@ -1,13 +1,8 @@
 package org.letspeppol.kyc.service;
 
 import com.itextpdf.forms.form.element.SignatureFieldAppearance;
-import com.itextpdf.io.font.FontProgram;
-import com.itextpdf.io.font.FontProgramFactory;
-import com.itextpdf.io.font.PdfEncodings;
 import com.itextpdf.io.image.ImageDataFactory;
 import com.itextpdf.kernel.colors.DeviceRgb;
-import com.itextpdf.kernel.font.PdfFont;
-import com.itextpdf.kernel.font.PdfFontFactory;
 import com.itextpdf.kernel.geom.Rectangle;
 import com.itextpdf.kernel.pdf.PdfReader;
 import com.itextpdf.kernel.pdf.StampingProperties;
@@ -23,10 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
-import org.apache.pdfbox.pdmodel.PDResources;
-import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
-import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.letspeppol.kyc.dto.*;
@@ -37,6 +29,8 @@ import org.letspeppol.kyc.model.AccountType;
 import org.letspeppol.kyc.model.kbo.Director;
 import org.letspeppol.kyc.repository.DirectorRepository;
 import org.letspeppol.kyc.service.signing.CertificateUtil;
+import org.letspeppol.kyc.service.signing.ContractFieldWriter;
+import org.letspeppol.kyc.service.signing.ContractFont;
 import org.letspeppol.kyc.service.signing.EmbeddableSignatureUtil;
 import org.letspeppol.kyc.service.signing.FinalizeSignatureContainer;
 import org.letspeppol.kyc.service.signing.PreSignatureContainer;
@@ -48,14 +42,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.*;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.cert.X509Certificate;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
-import java.util.Date;
-import java.util.regex.Pattern;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.security.KeyStore;
 import java.security.cert.CertPathBuilder;
 import java.security.cert.CertPathValidator;
@@ -88,27 +81,20 @@ public class SigningService {
             "with registered office at %s, registered at the Belgian Crossroads Bank for Enterprises under number: %s, " +
             "hereby duly represented by her %s, %s;";
     public static final String SIGNATURE_CONTENT = "Digitally signed by %s [%s]\nDate: %s\nCompany: %s [%s]\nDirector: %s";
-    public static final String SIGNING_FONTS = "fonts/DejaVuSans.ttf";
     public static final String SIGNING_BACKGROUND_LOGO = "images/logo_background.png";
     public static final String SIGNING_FORMFIELD = "Signature1";
     private static final String HASH_ALGORITHM = "SHA-256";
-    private static final SimpleDateFormat sdf = new SimpleDateFormat("dd-MM-yyyy HH:mm:ss");
+    private static final DateTimeFormatter SIGNATURE_DATE = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss XXX")
+            .withZone(ZoneId.of("Europe/Brussels"));
     private final IdentityVerificationService identityVerificationService;
     private final OwnershipService ownershipService;
     private final SignerAccountResolverService signerAccountResolverService;
     private final DirectorRepository directorRepository;
     private final ContractStorageService contractStorageService;
+    private final PreparedContractStore preparedContracts;
+    private final RateLimiterService rateLimiterService;
     private final Counter prepareSigningCounter;
     private final Counter finalizeSigningCounter;
-
-    @Value("${contract.data.dir:#{null}}")
-    private String dataDirectory;
-
-    private String workingDirectory;
-
-    // Maps a prepared-signing id (hashToFinalize) to the exact digest the server prepared for signing.
-    // Binds the eID signature to OUR contract and makes a prepared signing single-use (anti-replay).
-    private final ConcurrentHashMap<String, String> preparedHashes = new ConcurrentHashMap<>();
 
     @Value("${webeid.trusted-ca-truststore:#{null}}")
     private String trustedCaTruststore;
@@ -120,8 +106,7 @@ public class SigningService {
     private KeyStore trustedCaKeyStore;
 
     @PostConstruct
-    public void init() throws IOException {
-        workingDirectory = initDirectory( "/temp");
+    public void init() {
         loadTrustedCaKeyStore();
     }
 
@@ -159,28 +144,6 @@ public class SigningService {
         }
     }
 
-    private String initDirectory(String dir) throws IOException {
-        String resolvedDir = (dataDirectory == null || dataDirectory.isBlank()) ? System.getProperty("java.io.tmpdir") : dataDirectory;
-        Path path = Path.of(resolvedDir, dir);
-        Files.createDirectories(path);
-        return path.toString();
-    }
-
-    // Strict base64 charset only; the '/' and '+' base64 may contain are mapped to filesystem-safe
-    // characters and the charset rules out path separators / '..' traversal in the contract filename.
-    private static final Pattern SAFE_HASH = Pattern.compile("^[A-Za-z0-9+/=]{1,64}$");
-
-    private static String safeHashName(String hashToFinalize) {
-        if (hashToFinalize == null || !SAFE_HASH.matcher(hashToFinalize).matches()) {
-            throw new RuntimeException("Invalid hashToFinalize");
-        }
-        return hashToFinalize.replace('/', '_').replace('+', '-').replace("=", "");
-    }
-
-    public File getGeneratedContractFileName(String hashToFinalize) {
-        return new File(workingDirectory, "contract_en_" + safeHashName(hashToFinalize) + "_prepare.pdf");
-    }
-
     public static String beCBEPretty(String s) {
         if (s == null) return null;
         s = s.toUpperCase().replaceFirst("^BE", "").replaceAll("\\D", "");
@@ -189,11 +152,11 @@ public class SigningService {
     }
 
     public byte[] generateFilledContract(Director director) {
-        String company = director.getCompany().getName();
-        String address = director.getCompany().getStreet() + ", " + director.getCompany().getPostalCode() + " " + director.getCompany().getCity();
+        String company = ContractFont.printable(director.getCompany().getName());
+        String address = ContractFont.printable(director.getCompany().getStreet() + ", " + director.getCompany().getPostalCode() + " " + director.getCompany().getCity());
         String companyNumber = beCBEPretty(director.getCompany().getIdentifier());
         String title = "Director";
-        String representative = director.getName();
+        String representative = ContractFont.printable(director.getName());
 
         try (InputStream resource = getClass().getResourceAsStream(LETS_PEPPOL_CONTRACT_TEMPLATE)) {
             if (resource == null)
@@ -211,29 +174,16 @@ public class SigningService {
                 PDAcroForm form = doc.getDocumentCatalog().getAcroForm();
                 if (form == null)
                     throw new IllegalStateException("Template has no AcroForm fields");
-                // Embed a Unicode font before setValue(), which immediately generates appearances.
-                // AcroForm fonts must be fully embedded (not subsetted).
-                try (InputStream fontResource = new ClassPathResource(SIGNING_FONTS).getInputStream()) {
-                    PDType0Font font = PDType0Font.load(doc, fontResource, false);
-                    PDResources resources = form.getDefaultResources();
-                    if (resources == null) {
-                        resources = new PDResources();
-                        form.setDefaultResources(resources);
-                    }
-                    var fontName = resources.add(font);
-                    // Keep the template's 11-point black text; override field-level Helvetica DAs too.
-                    String appearance = "/" + fontName.getName() + " 11 Tf 0 g";
-                    form.setDefaultAppearance(appearance);
-                    for (var field : form.getFieldTree()) {
-                        if (field instanceof PDTextField textField) {
-                            textField.setDefaultAppearance(appearance);
-                        }
-                    }
+                Map<String, String> fieldValues = new LinkedHashMap<>();
+                fieldValues.put("company", company);
+                fieldValues.put("identification", IDENTIFICATION_CONTENT.formatted(company, address, companyNumber, title, representative));
+                fieldValues.put("representative", representative);
+                fieldValues.put("title", title);
+                // The form is flattened before saving, so a subset font is safe: no field is edited afterwards.
+                ContractFieldWriter fields = new ContractFieldWriter(form, ContractFont.embedSubset(doc, fieldValues.values()));
+                for (Map.Entry<String, String> field : fieldValues.entrySet()) {
+                    fields.write(field.getKey(), field.getValue());
                 }
-                form.getField("company").setValue(company);
-                form.getField("identification").setValue(IDENTIFICATION_CONTENT.formatted(company, address, companyNumber, title, representative));
-                form.getField("representative").setValue(representative);
-                form.getField("title").setValue(title);
                 form.refreshAppearances();   // PDFBox 3: regenerate form appearances
                 form.flatten(); //final, non-form PDF
 
@@ -242,6 +192,8 @@ public class SigningService {
                     return baos.toByteArray();
                 }
             }
+        } catch (KycException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Error generating contract: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to generate contract for signing", e);
@@ -250,13 +202,15 @@ public class SigningService {
 
     public PrepareSigningResponse prepareSigning(PrepareSigningRequest request) {
         prepareSigningCounter.increment();
+        rateLimiterService.checkContractPreparation();
         Director director = getDirector(request.directorId(), request.peppolId());
         log.info("Preparing contract signing for company {} and director {}", request.peppolId(), request.directorId());
 
+        String hashToFinalize = request.sha256();
+        preparedContracts.ensureCapacityFor(hashToFinalize);
         byte[] generatedPdf = generateFilledContract(director);
         byte[] preparedPdfBytes;
-        String hashToFinalize = request.sha256();
-        File preparedPdf = getGeneratedContractFileName(hashToFinalize);
+        File preparedPdf = preparedContracts.file(hashToFinalize);
         X500Name x500Name;
         try (InputStream resource = new ByteArrayInputStream(generatedPdf);
              PdfReader pdfReader = new PdfReader(resource);
@@ -268,37 +222,35 @@ public class SigningService {
 
             PdfSigner signer = new PdfSigner(pdfReader, outputStream, new StampingProperties().useAppendMode());
 
-            String signatureContent = getSignatureContent(x500Name, director);
+            String signatureContent = getSignatureContent(x500Name, director, Instant.now());
             SignerProperties signerProperties = getSignerProperties(signatureContent);
             signer.setSignerProperties(signerProperties);
 
             PreSignatureContainer external = new PreSignatureContainer();//(chain);
             signer.signExternalContainer(external, 16000);
             preparedPdfBytes = external.getHash();
+        } catch (KycException e) {
+            preparedContracts.discard(hashToFinalize);
+            throw e;
         } catch (Exception e) {
+            preparedContracts.discard(hashToFinalize);
             log.error("Error preparing contract for signing: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to prepare contract for signing", e);
         }
 
         String hash = Base64.getEncoder().encodeToString(preparedPdfBytes);
         log.info("Contract prepared for signing, hash length: {}", hash.length());
-        preparedHashes.put(safeHashName(hashToFinalize), hash);
+        preparedContracts.register(hashToFinalize, hash);
         boolean allowedToSign = isAllowedToSign(x500Name, director);
         Long suggestedDirectorId = allowedToSign ? null : findMatchingDirectorId(x500Name, director.getCompany().getDirectors());
         return new PrepareSigningResponse(hash, hashToFinalize, HASH_ALGORITHM, allowedToSign, suggestedDirectorId);
     }
 
     public static SignerProperties getSignerProperties(String signatureContent) throws IOException {
-        var res = new ClassPathResource(SIGNING_FONTS);
-        PdfFont font;
-        try (var in = res.getInputStream()) {
-            byte[] ttf = in.readAllBytes();
-            FontProgram fp = FontProgramFactory.createFont(ttf);
-            font = PdfFontFactory.createFont(fp, PdfEncodings.IDENTITY_H);
+        PdfImageXObject logo;
+        try (InputStream in = new ClassPathResource(SIGNING_BACKGROUND_LOGO).getInputStream()) {
+            logo = new PdfImageXObject(ImageDataFactory.create(in.readAllBytes()));
         }
-
-        var logoRes = new ClassPathResource(SIGNING_BACKGROUND_LOGO);
-        PdfImageXObject logo = new PdfImageXObject(ImageDataFactory.create(logoRes.getInputStream().readAllBytes()));
 
         BackgroundSize backgroundSize = new BackgroundSize();
         backgroundSize.setBackgroundSizeToValues(new UnitValue(UnitValue.POINT, 240), new UnitValue(UnitValue.POINT, 100));
@@ -312,7 +264,7 @@ public class SigningService {
 
         SignatureFieldAppearance appearance = new SignatureFieldAppearance(SignerProperties.IGNORED_ID)
                 .setContent(signatureContent)
-                .setFont(font)
+                .setFont(ContractFont.forSignatureAppearance(signatureContent))
                 .setFontSize(10)
                 .setBorder(new SolidBorder(new DeviceRgb(0, 0, 0),1.0f))
                 .setBackgroundImage(backgroundImage);
@@ -324,16 +276,14 @@ public class SigningService {
                 .setFieldName(SIGNING_FORMFIELD);
     }
 
-    private static String getSignatureContent(X500Name x500Name, Director director) {
-        String serialNumber = getRDNName(x500Name, BCStyle.SERIALNUMBER);
-        String fullName = getFullName(x500Name);
+    static String getSignatureContent(X500Name x500Name, Director director, Instant signedAt) {
         return SIGNATURE_CONTENT.formatted(
-                fullName,
-                serialNumber,
-                sdf.format(new Date()),
-                director.getCompany().getName(),
-                director.getCompany().getPeppolId(),
-                director.getName()
+                ContractFont.printable(getFullName(x500Name)),
+                ContractFont.printable(getRDNName(x500Name, BCStyle.SERIALNUMBER)),
+                SIGNATURE_DATE.format(signedAt),
+                ContractFont.printable(director.getCompany().getName()),
+                ContractFont.printable(director.getCompany().getPeppolId()),
+                ContractFont.printable(director.getName())
         );
     }
 
@@ -377,13 +327,17 @@ public class SigningService {
                     signingRequest.peppolId(), signingRequest.directorId());
             throw new RuntimeException("eID signature verification failed");
         }
-        String expectedDigest = preparedHashes.remove(safeHashName(signingRequest.hashToFinalize()));
-        if (expectedDigest == null || !expectedDigest.equals(signingRequest.hashToSign())) {
-            log.error("eID prepared-digest mismatch / replay for company {}", signingRequest.peppolId());
-            throw new RuntimeException("eID signature does not match a freshly prepared contract");
+        String expectedDigest = preparedContracts.consume(signingRequest.hashToFinalize());
+        byte[] finalPdfBytes;
+        try {
+            if (expectedDigest == null || !expectedDigest.equals(signingRequest.hashToSign())) {
+                log.error("eID prepared-digest mismatch / replay for company {}", signingRequest.peppolId());
+                throw new RuntimeException("eID signature does not match a freshly prepared contract");
+            }
+            finalPdfBytes = createFinalContract(certificates, signingRequest, signingRequest.peppolId());
+        } finally {
+            preparedContracts.discard(signingRequest.hashToFinalize());
         }
-
-        byte[] finalPdfBytes = createFinalContract(certificates, signingRequest, signingRequest.peppolId());
 
         IdentityVerificationRequest identityVerificationRequest = new IdentityVerificationRequest(
                 director,
@@ -430,7 +384,7 @@ public class SigningService {
     }
 
     private byte[] createFinalContract(X509Certificate[] certificates, FinalizeSigningRequest request, String peppolId) {
-        File preparedPdf = getGeneratedContractFileName(request.hashToFinalize());
+        File preparedPdf = preparedContracts.file(request.hashToFinalize());
         if (!preparedPdf.exists()) {
             throw new RuntimeException("FinalizeSigningRequest invalid");
         }
