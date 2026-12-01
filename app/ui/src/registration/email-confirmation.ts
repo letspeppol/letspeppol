@@ -16,6 +16,7 @@ import {LibrarySignResponse} from "@web-eid/web-eid-library/models/message/Libra
 import {I18N} from "@aurelia/i18n";
 import {ChoosePassword} from "../components/choose-password/choose-password";
 import {clearTokenFromUrl} from "../services/util/url";
+import {toErrorResponse, toLocalizedErrorMessage} from "../app/util/error-response-handler";
 
 export class EmailConfirmation {
     readonly ea: IEventAggregator = resolve(IEventAggregator);
@@ -205,17 +206,15 @@ export class EmailConfirmation {
             this.signatureAlgorithm = signatureAlgorithm;
             this.step = 2;
         } catch (error) {
-            let text = "Confirming Identity failed";
+            let fallback = "Confirming Identity failed";
             if (error instanceof Response) {
-                try {
-                    const j = await error.json();
-                    text = j?.message ?? `${error.status} ${error.statusText}`;
-                } catch {
-                    text = `${error.status} ${error.statusText}`;
-                }
+                fallback = `${error.status} ${error.statusText}`;
             } else if (error && typeof error === "object" && "message" in error) {
-                text = String((error as any).message);
+                fallback = String(error.message);
             }
+            const text = toLocalizedErrorMessage(await toErrorResponse(error), this.i18n, fallback, {
+                too_many_requests: 'error.contract-prepare-too-many-requests'
+            });
             this.ea.publish('alert', { alertType: AlertType.Danger, text });
             this.confirmedDirector = undefined;
         }

@@ -45,6 +45,8 @@ public final class KycErrorCodes {
     public static final String INVALID_ACCOUNT_TYPE = "invalid_account_type";
     // Contract
     public static final String CONTRACT_NOT_FOUND = "contract_not_found";
+    public static final String CONTRACT_UNSUPPORTED_CHARACTERS = "contract_unsupported_characters";
+    public static final String CONTRACT_TEXT_TOO_LONG = "contract_text_too_long";
     // Generic
     public static final String NOT_FOUND = "not_found";
     public static final String UNEXPECTED_ERROR = "unexpected_error";
