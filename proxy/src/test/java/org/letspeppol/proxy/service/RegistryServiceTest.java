@@ -3,6 +3,7 @@ package org.letspeppol.proxy.service;
 import org.junit.jupiter.api.Test;
 import org.letspeppol.proxy.dto.RegistryDto;
 import org.letspeppol.proxy.dto.PeppolSettings;
+import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.Registry;
 import org.letspeppol.proxy.repository.RegistryRepository;
@@ -12,6 +13,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
@@ -147,7 +149,7 @@ class RegistryServiceTest {
         var provider = mock(AccessPointServiceInterface.class);
         var registry = new Registry("0208:0123456789", AccessPoint.RECOMMAND, Map.of("companyId", "company-1"));
         registry.setReceiveDocuments(true);
-        when(repository.findById(registry.getPeppolId())).thenReturn(Optional.of(registry));
+        when(repository.findByIdForSettings(registry.getPeppolId())).thenReturn(Optional.of(registry));
         when(repository.save(registry)).thenReturn(registry);
         when(providers.get(AccessPoint.RECOMMAND)).thenReturn(provider);
 
@@ -157,5 +159,33 @@ class RegistryServiceTest {
         assertThat(registry.getReceiveDocuments()).isFalse();
         assertThat(registry.getVariables()).containsExactlyEntriesOf(Map.of("companyId", "company-1"));
         verify(provider).unregister(registry.getPeppolId(), registry.getVariables());
+    }
+
+    @Test
+    void preservesRegistrationOnRetryAndFailedWithdrawal() {
+        var repository = mock(RegistryRepository.class);
+        var providers = mock(AccessPointServiceRegistry.class);
+        var source = mock(AccessPointServiceInterface.class);
+        var target = mock(AccessPointServiceInterface.class);
+        var registry = new Registry("0208:0123456789", AccessPoint.SCRADA, Map.of("uuid", "original"));
+        registry.setReceiveDocuments(true);
+        when(repository.findByIdForSettings(registry.getPeppolId())).thenReturn(Optional.of(registry));
+        when(providers.get(AccessPoint.SCRADA)).thenReturn(source);
+        when(providers.get(AccessPoint.PHOSS)).thenReturn(target);
+        doThrow(new IllegalStateException("AP unavailable")).when(source).unregister(registry.getPeppolId(), registry.getVariables());
+        var service = new RegistryService(repository, providers);
+        var request = new RegistrationRequest("Example", "EN", "BE");
+
+        assertThat(service.register(registry.getPeppolId(), request, AccessPoint.SCRADA).peppolActive()).isTrue();
+        assertThat(registry.getReceiveDocuments()).isTrue();
+        verifyNoInteractions(source);
+
+        assertThatThrownBy(() -> service.register(registry.getPeppolId(), request, AccessPoint.PHOSS)).hasMessage("AP unavailable");
+        assertThatThrownBy(() -> service.remove(registry.getPeppolId())).hasMessage("AP unavailable");
+        assertThat(registry.getAccessPoint()).isEqualTo(AccessPoint.SCRADA);
+        assertThat(registry.getReceiveDocuments()).isTrue();
+        assertThat(registry.getVariables()).containsEntry("uuid", "original");
+        verifyNoInteractions(target);
+        verify(repository, never()).deleteById(registry.getPeppolId());
     }
 }

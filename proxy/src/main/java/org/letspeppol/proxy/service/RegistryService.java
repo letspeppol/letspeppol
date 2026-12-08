@@ -92,7 +92,7 @@ public class RegistryService {
                 registry.getAccessPoint() != accessPoint) {
                 AccessPointServiceInterface service = accessPointServiceRegistry.get(registry.getAccessPoint());
                 if (service == null) {
-                    throw new BadRequestException("Peppol Access Point " + accessPoint + " is not active");
+                    throw new BadRequestException("Peppol Access Point " + registry.getAccessPoint() + " is not active");
                 } else {
                     service.unregister(registry.getPeppolId(), registry.getVariables());
                     log.info("Unregistered PeppolId {} at access point {}", registry.getPeppolId(), accessPoint);
@@ -100,20 +100,24 @@ public class RegistryService {
             }
             registry.setAccessPoint(AccessPoint.NONE);
             registry.setReceiveDocuments(false);
-        } catch (Exception _) {
-            log.error("Failed to unregister {} at access point {}", registry.getPeppolId(), accessPoint);
+        } catch (RuntimeException e) {
+            log.error("Failed to unregister {} at access point {}", registry.getPeppolId(), registry.getAccessPoint());
+            throw e; // Do not delete the record or switch providers after a failed withdrawal.
         }
     }
 
     public RegistryDto register(String peppolId, RegistrationRequest data, AccessPoint accessPoint) {
-        Registry registry = registryRepository.findById(peppolId).orElse(new Registry(peppolId, AccessPoint.NONE, null));
+        Registry registry = registryRepository.findByIdForSettings(peppolId).orElse(new Registry(peppolId, AccessPoint.NONE, null));
+        if (registry.getAccessPoint() == accessPoint && accessPoint != AccessPoint.NONE) {
+            return RegistryMapper.toDto(registry); // Activation retries must not change existing receiving settings.
+        }
         unregister(registry, accessPoint);
         register(data, accessPoint, registry);
         return RegistryMapper.toDto(registryRepository.save(registry));
     }
 
     public RegistryDto unregister(String peppolId) {
-        Registry registry = registryRepository.findById(peppolId).orElseThrow(() -> new NotFoundException("PeppolId " + peppolId + " is not known here"));
+        Registry registry = registryRepository.findByIdForSettings(peppolId).orElseThrow(() -> new NotFoundException("PeppolId " + peppolId + " is not known here"));
         unregister(registry, AccessPoint.NONE);
         return RegistryMapper.toDto(registryRepository.save(registry));
     }
