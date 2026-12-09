@@ -48,11 +48,7 @@ default provider is PHOSS, otherwise Recommand discovery. PHOSS reports metadata
 availability without claiming that LetsPeppol receiving is enabled. It does not
 expose AP credentials or internal SMP URLs in its response.
 
-PHOSS registration is initially a local **send-only association**, not public SMP
-registration. The settings API can enable local Invoice polling after checking
-existing SMP metadata. The operator must provision ownership/routing and deploy
-PHOSS with native REST pull as its primary forwarding mode. The adapter does not
-administer SMP/SML.
+PHOSS registration starts as a local **send-only association**, not public SMP registration. The settings API checks invoice metadata before setting the receiving flag. Polling still imports valid deliveries the AP accepted regardless of that flag. Use a dedicated native pull queue; the operator must provision SMP metadata and routing.
 See the [PHOSS integration guide](./phoss-access-point.md#receiving-by-polling) for the
 native list/download/ACK contract and the separately preserved HTTP-backend lab.
 Focused proof: [`PhossServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossServiceTest.java).

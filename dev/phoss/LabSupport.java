@@ -96,14 +96,7 @@ public class LabSupport {
                 "application/json", "{\"name\":\"Local PHOSS integration sender\",\"country\":\"GB\",\"language\":\"en\"}");
         Files.writeString(evidence.resolve("registration.json"), registration);
         require("PHOSS".equals(JSON.readTree(registration).path("accessPoint").asText()), "Sender must use PHOSS");
-        if (nativePull) {
-            String receiverToken = request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null);
-            var settings = HTTP.send(HttpRequest.newBuilder(URI.create(proxy + "/sapi/registry/settings?peppolId=" + encode(receiver)))
-                    .header("Authorization", "Bearer " + receiverToken).GET().build(), HttpResponse.BodyHandlers.ofString());
-            require(settings.statusCode() == 200 || settings.statusCode() == 404, "Receiver settings must be accessible or not yet registered");
-            if (settings.statusCode() == 200) request("PUT", proxy + "/sapi/registry/settings?peppolId=" + encode(receiver), receiverToken,
-                    "application/json", "{\"receiveDocuments\":false}");
-        }
+        String receiverToken = nativePull ? request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null) : null;
 
         Document sample = parse(Files.readString(Path.of("/support/sample.xml")));
         Document invoice = parse("<Invoice xmlns=\"" + INVOICE + "\"/>");
@@ -159,7 +152,7 @@ public class LabSupport {
         require(receipt.getElementsByTagNameNS(EB, "Receipt").getLength() == 1, "AS4 Receipt must exist");
         require(messageId.equals(receipt.getElementsByTagNameNS(EB, "RefToMessageId").item(0).getTextContent()), "Receipt must refer to sent AS4 message");
         if (nativePull) {
-            nativeInbox(evidence, sender, receiver, invoice, uuid, instanceId, messageId);
+            nativeInbox(evidence, sender, receiver, receiverToken, invoice, uuid, instanceId, messageId);
             return;
         }
         JsonNode documents = JSON.readTree(request("GET", "http://testbackend:8888/api/documents", null, null, null));
@@ -186,26 +179,8 @@ public class LabSupport {
         System.out.println(result);
     }
 
-    static void nativeInbox(Path evidence, String sender, String receiver, Document invoice,
-                            String outgoingId, String instanceId, String messageId) throws Exception {
-        String pending = apRequest("GET", "/api/inbound/pull?limit=100");
-        Files.writeString(evidence.resolve("pending-before-import.json"), pending);
-        JsonNode item = null;
-        for (JsonNode candidate : JSON.readTree(pending).path("items")) {
-            if (instanceId.equals(candidate.path("sbdhInstanceID").asText())) item = candidate;
-        }
-        require(item != null && "forwarding".equals(item.path("status").asText()), "Sent AS4 must be pending before local receiving is enabled");
-        String transactionId = item.path("ID").asText();
-        String payload = apRequest("GET", "/api/inbound/pull/" + transactionId + "/payload");
-        require(payload.equals(apRequest("GET", "/api/inbound/pull/" + transactionId + "/payload")), "Repeated downloads must match");
-        require(canonical(invoice.getDocumentElement()).equals(canonical(parse(payload).getElementsByTagNameNS(INVOICE, "Invoice").item(0))), "Pending UBL must match submission");
-        Files.writeString(evidence.resolve("received-sbd.xml"), payload);
-        String receiverToken = request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null);
+    static void nativeInbox(Path evidence, String sender, String receiver, String receiverToken, Document invoice, String outgoingId, String instanceId, String messageId) throws Exception {
         String proxy = "http://localhost:8086";
-        request("POST", proxy + "/sapi/registry?peppolId=" + encode(receiver), receiverToken,
-                "application/json", "{\"name\":\"Native pull test receiver\",\"country\":\"BE\",\"language\":\"en\"}");
-        request("PUT", proxy + "/sapi/registry/settings?peppolId=" + encode(receiver), receiverToken,
-                "application/json", "{\"receiveDocuments\":true}");
         JsonNode received = null;
         JsonNode completed = null;
         for (int i = 0; i < 360; i++) { // Includes the normal five-minute receive interval.
@@ -223,6 +198,7 @@ public class LabSupport {
             Thread.sleep(1000);
         }
         require(received != null && "forwarded".equals(completed.path("status").asText()), "Owner inbox and native ACK must complete");
+        String transactionId = UUID.fromString(completed.path("ID").asText()).toString();
         require("INCOMING".equals(received.path("direction").asText()) && receiver.equals(received.path("ownerPeppolId").asText())
                 && sender.equals(received.path("partnerPeppolId").asText()), "Inbox parties and direction must match");
         require(canonical(invoice.getDocumentElement()).equals(canonical(parse(received.path("ubl").asText()).getDocumentElement())), "Owner inbox UBL must match");

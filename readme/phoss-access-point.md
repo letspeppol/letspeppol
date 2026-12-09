@@ -39,8 +39,7 @@ No certificate-validation exception was added to LetsPeppol.
 - `AccessPoint.PHOSS` and migration `V1.9__phoss_access_point.sql`.
 - Optional `PhossConfig` and separate authenticated AP / unauthenticated SMP clients.
 - Namespace-correct SBDH wrapping of **Peppol BIS Billing Invoice** UBL. Envelope
-  parties must match UBL endpoints; unsupported/self-billing/credit-note documents
-  fail explicitly. XML DTDs and external entities are disabled.
+  parties must match UBL endpoints; credit notes and self-billing are not supported for outbound PHOSS. XML DTDs and external entities are disabled.
 - Direct `POST /api/outbound/submit-sbd`, authenticated status polling, and sanitized
   receipt diagnostics through the existing delivery-details API.
 - Read-only SMP service-metadata lookup through the service-authorized
@@ -51,11 +50,7 @@ No certificate-validation exception was added to LetsPeppol.
 - Local send-only registration with C1 country stored in the registry. This does not
   create a public Peppol registration, alter SMP, or enable receiving. Existing
   companies are not automatically moved when the default provider changes.
-- Native-pull Incoming Invoice polling through the existing receive scheduler and
-  inbox service, with paginated discovery, AP-transaction-ID downloads and explicit
-  acknowledgement after commit. No webhook, forwarding secret, additional database
-  table or scheduler is introduced. Receiving is explicitly enabled through the
-  existing registry settings API.
+- Native pull imports invoices and credit notes, including self-billing, through the existing scheduler and inbox. Proxy downloads by AP transaction ID and acknowledges only after saving, even if the recipient has no local registration.
 
 ### Not implemented yet
 
@@ -63,7 +58,7 @@ No certificate-validation exception was added to LetsPeppol.
   process provisioning, remote receiving activation, SML coordination, safe deletion.
   `dev/phoss/register-receiver.sh` is an explicit **local lab operator tool**, not the
   production registration implementation.
-- Credit notes/self-billing transport and production readiness.
+- Sending credit notes and self-billed documents, and production interoperability verification.
 
 ## Credentials and delivery safety
 
@@ -116,7 +111,7 @@ every five minutes, `scheduler.receive.delay-ms`). It uses the existing server-s
 
 ```text
 GET /api/inbound/pull?limit=100[&cursor=...]
-  -> prepared forwarding Invoice for a locally enabled PHOSS recipient
+  -> prepared delivery for one of the four supported billing profiles
 GET /api/inbound/pull/{transactionID}/payload
   -> extract UBL and check SBDH instance/parties against the polled metadata
   -> commit existing incoming-document persistence, backup and owner/linked-App inbox
@@ -136,28 +131,19 @@ failed items. Acknowledging a cursor row does not invalidate the next page.
   local TEST-only trust support in integration build `cfe3457b` of
   `0.15.0-SNAPSHOT`. A version/image label alone does not prove feature support.
 - Keep the AP API token privileged and server-side; use HTTPS outside the isolated
-  lab. The AP token is AP-wide, not tenant authorization. LetsPeppol routes imports
-  only to its locally registered PHOSS recipients.
-- Provision and verify receiver SMP metadata, endpoint/certificate and participant
-  ownership. Enabling local settings does not perform these operations.
+  lab. The AP token is AP-wide, not tenant authorization. **Use a pull queue dedicated to this Proxy:** valid deliveries are imported for any recipient in that queue, even if there is no local Peppol registration.
+- Provision and verify receiver SMP metadata, endpoint/certificate and participant ownership. Include all four supported document profiles where needed. Local settings do not publish or withdraw them.
 - Do not switch an AP with undrained push work into pull mode. The delivered AP does
   not persist delivery mode per row: all instances sharing a database must use the
   same mode, with traffic stopped and handoffs drained before a mode switch.
 
 An unavailable or disabled native API fails explicitly.
 
-For an existing PHOSS registration, the service-authorized
-`PUT /sapi/registry/settings?peppolId=...` with `{"receiveDocuments":true}` enables
-local import only after Invoice SMP metadata is present. False disables new imports;
-ACK for an already committed AP identity can still
-finish. Null preserves the setting. No new production environment variables are
-required. The SMP lookup is read-only, not proof of ownership or correct AP routing.
+For an existing PHOSS registration, `PUT /sapi/registry/settings?peppolId=...` with `{"receiveDocuments":true}` checks for invoice metadata and updates the local receiving flag. This flag does not control import or publication. Withdraw SMP metadata to stop advertising receiving. Proxy still imports valid deliveries the AP accepted.
 
 ### Commit and retries
 
-Each import has an independent transaction and a recipient lock shared with settings
-updates and concurrent pollers. HTTP completion work starts only after that
-transaction commits. Existing AP-ID/hash metadata prevents duplicate inbox entries,
+Each import has its own transaction and a per-recipient lock so concurrent pollers cannot import the same delivery twice. ACK starts only after the transaction commits. Existing AP-ID/hash metadata prevents duplicate inbox entries,
 backups or balance decrements, including after no-archive downloads. A replay with
 a different AP identity but identical stored UBL hash also reuses the existing inbox
 entry. Retain local identity/hash metadata while handoffs may still be replayed.
@@ -166,9 +152,7 @@ Only native ACK consumes delivery. Payload and ACK always use the AP transaction
 If ACK fails, a later poll retries completion without creating another document.
 An ACK response lost after AP commit does not cause a resubmission or another import.
 
-Unsupported, rejected/deferred/unverified or unknown-recipient documents are not
-imported or acknowledged. Disabled recipients cannot receive new imports. Failures
-remain pending and do not block subsequent documents/pages. Monitor pending age and
+Unsupported, rejected, deferred, unverified or invalid deliveries are not imported or acknowledged. They remain pending without blocking later deliveries. Monitor pending age and
 sanitized import/ACK warnings; a poison item is not silently discarded.
 
 AS4 Receipt confirms AP transport acceptance, not C4 import/business acceptance.
@@ -284,13 +268,7 @@ sg docker -c "docker exec letspeppol-phoss-test-proxy-1 java --class-path '/supp
 
 For another machine/run, provide an equivalent private env file and reviewed native
 AP deployment rather than copying credentials or assuming this local path exists.
-The helper temporarily disables local receiving to prove AS4 completes before C4
-ACK, then enables it, waits up to six minutes for owner inbox import, verifies native
-ACK, retries ACK, checks the single persisted AP identity and rejects non-owner
-retrieval. It never changes SMP or AP forwarding configuration. It registers/resets
-local fixture companies and may also collect retained deliveries for the enabled
-recipient: use it only against this isolated test fixture. After bidirectional runs,
-check both receiving flags; registering a sender resets its local receiving flag.
+Use a receiver already provisioned in the lab SMP. The helper waits up to six minutes for inbox import and ACK, retries ACK, checks the persisted AP identity and rejects non-owner retrieval. It does not change receiver settings, SMP metadata or AP forwarding configuration. Use only a dedicated lab pull queue: Proxy can also import other deliveries already pending in that queue.
 
 Current ACK-only evidence is under
 `.devenv/state/phoss-test/evidence/native-pull-ack-only-20261129T064417Z-{a-b,b-a}/`.

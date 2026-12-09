@@ -14,6 +14,7 @@ import org.letspeppol.proxy.model.UblDocument;
 import org.letspeppol.proxy.repository.RegistryRepository;
 import org.letspeppol.proxy.repository.UblDocumentRepository;
 import org.letspeppol.proxy.util.HashUtil;
+import org.letspeppol.proxy.util.PhossDocumentProfile;
 import org.letspeppol.proxy.util.PhossEnvelope;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -236,7 +237,7 @@ public class PhossService implements AccessPointServiceInterface {
             }
             for (JsonNode item : page.path("items")) {
                 try {
-                    // A transaction per document: isolate failures and serialize with settings/other pollers.
+                    // A transaction per document isolates failures and serializes imports with other pollers.
                     if (Boolean.TRUE.equals(transactions.execute(status -> receivePending(item)))) acknowledgeReceived(item);
                 } catch (RuntimeException e) {
                     // No raw HTTP/XML diagnostics. Failed items are revisited on the next traversal.
@@ -252,33 +253,32 @@ public class PhossService implements AccessPointServiceInterface {
     private boolean receivePending(JsonNode item) {
         String verification = item.path("verificationResult").asText("");
         if (!"forwarding".equals(item.path("status").asText())
-                || !(verification.isEmpty() || "passed".equals(verification))
-                || !("busdox-docid-qns::" + PhossEnvelope.DOCUMENT_ID).equals(item.path("docTypeID").asText())
-                || !("cenbii-procid-ubl::" + PhossEnvelope.PROCESS_ID).equals(item.path("processID").asText())) return false;
+                || !(verification.isEmpty() || "passed".equals(verification))) return false;
+        var profile = PhossDocumentProfile.fromIdentifiers(item.path("docTypeID").asText(), item.path("processID").asText()).orElse(null);
+        if (profile == null) return false;
 
         String sender = item.path("senderID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
         String recipient = item.path("receiverID").asText("").replaceFirst("^iso6523-actorid-upis::", "");
         PhossEnvelope.requireParticipant(sender);
         PhossEnvelope.requireParticipant(recipient);
-        Registry registry = registries.findByIdForSettings(recipient).orElse(null);
-        if (registry == null || registry.getAccessPoint() != AccessPoint.PHOSS) return false;
         String transactionId = requireTransactionId(item.path("ID").asText(""));
         String instanceId = item.path("sbdhInstanceID").asText("");
         if (instanceId.isBlank() || instanceId.length() > 255) {
             throw new IllegalArgumentException("Missing PHOSS inbound identity");
         }
+        // Publication settings do not discard deliveries already accepted by the AP.
+        documents.lockPhossInbox(recipient);
         Optional<UblDocument> existing = documents.findByAccessPointIdAndOwnerPeppolId(transactionId, recipient);
-        if (existing.isEmpty() && !Boolean.TRUE.equals(registry.getReceiveDocuments())) return false;
         if (existing.isPresent()) {
-            requireSameIncoming(existing.get(), sender);
+            requireSameIncoming(existing.get(), sender, profile);
             return true; // Previous commit succeeded but its AP acknowledgement may have timed out.
         }
         String sbd = ap.get().uri("/api/inbound/pull/{id}/payload", transactionId)
                 .retrieve().bodyToMono(String.class).block();
-        String ubl = PhossEnvelope.extractInvoice(sbd, instanceId, sender, recipient);
+        String ubl = PhossEnvelope.extractDocument(sbd, profile, instanceId, sender, recipient);
         existing = documents.findByHashAndOwnerPeppolId(HashUtil.sha256(ubl), recipient);
         if (existing.isPresent()) {
-            requireSameIncoming(existing.get(), sender);
+            requireSameIncoming(existing.get(), sender, profile);
             return true; // AP replay of an already stored payload, including no-archive downloads.
         }
         receiver.createAsReceived(sender, recipient, ubl, AccessPoint.PHOSS, transactionId, () -> {});
@@ -300,9 +300,9 @@ public class PhossService implements AccessPointServiceInterface {
         }
     }
 
-    private static void requireSameIncoming(UblDocument existing, String sender) {
+    private static void requireSameIncoming(UblDocument existing, String sender, PhossDocumentProfile profile) {
         if (existing.getDirection() != DocumentDirection.INCOMING || existing.getAccessPoint() != AccessPoint.PHOSS
-                || !sender.equals(existing.getPartnerPeppolId())) {
+                || existing.getType() != profile.type() || !sender.equals(existing.getPartnerPeppolId())) {
             throw new ConflictException("PHOSS inbound identity conflicts with an existing document");
         }
     }

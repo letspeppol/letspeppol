@@ -16,13 +16,13 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.time.Instant;
 
-/** The initial PHOSS transport supports Peppol BIS Billing invoices, not arbitrary XML. */
+/** Wraps outbound BIS invoices and validates supported inbound billing documents. */
 public final class PhossEnvelope {
     public static final String SBD = "http://www.unece.org/cefact/namespaces/StandardBusinessDocumentHeader";
-    public static final String INVOICE_NS = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
-    public static final String CUSTOMIZATION = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
-    public static final String DOCUMENT_ID = INVOICE_NS + "::Invoice##" + CUSTOMIZATION + "::2.1";
-    public static final String PROCESS_ID = "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0";
+    public static final String INVOICE_NS = PhossDocumentProfile.INVOICE.namespace();
+    public static final String CUSTOMIZATION = PhossDocumentProfile.INVOICE.customization();
+    public static final String DOCUMENT_ID = PhossDocumentProfile.INVOICE.documentId();
+    public static final String PROCESS_ID = PhossDocumentProfile.INVOICE.processId();
     private static final String CBC = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
 
     private PhossEnvelope() {}
@@ -92,29 +92,30 @@ public final class PhossEnvelope {
     }
 
     /** PHOSS handles AS4 security; bind its downloaded SBD to the polled identity and local inbox owner. */
-    public static String extractInvoice(String xml, String instanceId, String sender, String receiver) {
+    public static String extractDocument(String xml, PhossDocumentProfile profile, String instanceId, String sender, String receiver) {
         try {
             Element root = parse(xml).getDocumentElement();
             if (!SBD.equals(root.getNamespaceURI()) || !"StandardBusinessDocument".equals(root.getLocalName())) {
                 throw new IllegalArgumentException();
             }
             Element header = child(root, SBD, "StandardBusinessDocumentHeader");
-            Element invoice = child(root, INVOICE_NS, "Invoice");
+            Element payload = child(root, profile.namespace(), profile.root());
             if (!instanceId.equals(child(child(header, SBD, "DocumentIdentification"), SBD, "InstanceIdentifier").getTextContent().trim())
                     || !sender.equals(child(child(header, SBD, "Sender"), SBD, "Identifier").getTextContent().trim())
                     || !receiver.equals(child(child(header, SBD, "Receiver"), SBD, "Identifier").getTextContent().trim())
-                    || !CUSTOMIZATION.equals(text(invoice, "CustomizationID")) || !PROCESS_ID.equals(text(invoice, "ProfileID"))) {
+                    || !profile.customization().equals(text(payload, "CustomizationID"))
+                    || !profile.processId().equals(text(payload, "ProfileID"))) {
                 throw new IllegalArgumentException();
             }
-            String ubl = serialize(invoice);
+            String ubl = serialize(payload);
             var parties = UblParser.parsePeppolParties(ubl);
-            if (UblParser.parseDocumentType(ubl) != DocumentType.INVOICE
+            if (UblParser.parseDocumentType(ubl) != profile.type()
                     || !sender.equals(parties.sender()) || !receiver.equals(parties.receiver())) {
                 throw new IllegalArgumentException();
             }
             return ubl;
         } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid or mismatched PHOSS inbound invoice");
+            throw new IllegalArgumentException("Invalid or mismatched PHOSS inbound document");
         }
     }
 

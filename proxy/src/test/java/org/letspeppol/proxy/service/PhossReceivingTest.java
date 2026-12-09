@@ -9,6 +9,7 @@ import org.letspeppol.proxy.dto.PeppolSettings;
 import org.letspeppol.proxy.exception.ConflictException;
 import org.letspeppol.proxy.model.*;
 import org.letspeppol.proxy.repository.*;
+import org.letspeppol.proxy.util.PhossDocumentProfile;
 import org.letspeppol.proxy.util.PhossEnvelope;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -186,6 +187,37 @@ class PhossReceivingTest {
         verify(backups, times(1)).backupFile(any());
     }
 
+    @Test void selfBillingWithOrdinarySupplierAndBuyerTransportRolesIsNotAcknowledged() {
+        setProfile("one", PhossDocumentProfile.SELF_BILLING_INVOICE, false);
+        phoss.receiveDocuments();
+        assertThat(PENDING).hasSize(1);
+        assertThat(countDocuments()).isZero();
+        assertThat(REQUESTS).noneMatch(r -> r.startsWith("POST "));
+    }
+
+    private void setProfile(String instance, PhossDocumentProfile profile, boolean reverseParties) {
+        var item = PENDING.stream().filter(row -> instance.equals(row.get("sbdhInstanceID"))).findFirst().orElseThrow();
+        item.put("docTypeID", profile.qualifiedDocumentId());
+        item.put("processID", profile.qualifiedProcessId());
+        String supplier = reverseParties ? RECIPIENT : SENDER;
+        String customer = reverseParties ? SENDER : RECIPIENT;
+        PAYLOADS.put(transactionId(instance), """
+                <StandardBusinessDocument xmlns="%s">
+                  <StandardBusinessDocumentHeader>
+                    <Sender><Identifier>%s</Identifier></Sender><Receiver><Identifier>%s</Identifier></Receiver>
+                    <DocumentIdentification><InstanceIdentifier>%s</InstanceIdentifier></DocumentIdentification>
+                  </StandardBusinessDocumentHeader>
+                  <%s xmlns="%s" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+                      xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+                    <cbc:CustomizationID>%s</cbc:CustomizationID><cbc:ProfileID>%s</cbc:ProfileID>
+                    <cac:AccountingSupplierParty><cac:Party><cbc:EndpointID schemeID="9915">%s</cbc:EndpointID></cac:Party></cac:AccountingSupplierParty>
+                    <cac:AccountingCustomerParty><cac:Party><cbc:EndpointID schemeID="9915">%s</cbc:EndpointID></cac:Party></cac:AccountingCustomerParty>
+                  </%s>
+                </StandardBusinessDocument>
+                """.formatted(PhossEnvelope.SBD, SENDER, RECIPIENT, instance, profile.root(), profile.namespace(), profile.customization(),
+                profile.processId(), supplier.substring(5), customer.substring(5), profile.root()));
+    }
+
     @Test void failedAckRetriesWithoutRecreatingANoArchiveDocumentEvenAfterReceivingIsDisabled() {
         FAILED_ACKS.set(1);
         phoss.receiveDocuments();
@@ -301,30 +333,34 @@ class PhossReceivingTest {
         assertThat(PENDING).isEmpty();
     }
 
-    @Test void localReceivingSwitchUsesTheExistingSettingsApiWithoutSmpWrites() {
+    @Test void importsAllFourProfilesEvenWithReceivingDisabled() {
         assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(false)).receiveDocuments()).isFalse();
         assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(null)).receiveDocuments()).isFalse();
-        phoss.receiveDocuments();
-        assertThat(countDocuments()).isZero();
         smpStatus = 404;
         assertThatThrownBy(() -> registryService.updateSettings(RECIPIENT, new PeppolSettings(true))).isInstanceOf(ConflictException.class);
-        smpStatus = 200;
-        assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(true)).receiveDocuments()).isTrue();
-        assertThat(REQUESTS).allMatch(r -> r.startsWith("GET "));
+        assertThat(registries.findById(RECIPIENT).orElseThrow().getReceiveDocuments()).isFalse();
+
+        String[] instances = {"one", "two", "three", "four"};
+        for (var profile : PhossDocumentProfile.values()) {
+            String instance = instances[profile.ordinal()];
+            if (!instance.equals("one")) pending(instance);
+            setProfile(instance, profile, profile.type().isSelfBilling());
+        }
         phoss.receiveDocuments();
-        assertThat(countDocuments()).isEqualTo(1);
+
+        assertThat(PENDING).isEmpty();
+        assertThat(COMPLETED).hasSize(4);
+        var inbox = receiver.findAllNew(RECIPIENT, 100);
+        assertThat(inbox).extracting(d -> d.type()).containsExactlyInAnyOrder(DocumentType.values());
+        assertThat(inbox).allSatisfy(d -> assertThat(d.partnerPeppolId()).isEqualTo(SENDER));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unknown-recipient", "disabled", "other-provider", "rejected", "unverified",
+    @ValueSource(strings = {"rejected", "unverified",
             "verification_deferred", "forwarded", "unsupported-document", "identity-collision", "lowercase-id", "bad-id"})
-    void leavesUnacceptableOrUnownedDocumentsPending(String reason) {
+    void leavesUnacceptableDocumentsPending(String reason) {
         var item = PENDING.getFirst();
-        var registry = registries.findById(RECIPIENT).orElseThrow();
         switch (reason) {
-            case "unknown-recipient" -> item.put("receiverID", "iso6523-actorid-upis::9915:unowned");
-            case "disabled" -> registry.setReceiveDocuments(false);
-            case "other-provider" -> registry.setAccessPoint(AccessPoint.RECOMMAND);
             case "rejected", "unverified" -> item.put("verificationResult", reason);
             case "verification_deferred", "forwarded" -> item.put("status", reason);
             case "unsupported-document" -> item.put("docTypeID", "unsupported");
@@ -340,7 +376,6 @@ class PhossReceivingTest {
                 documents.saveAndFlush(outgoing);
             }
         }
-        registries.saveAndFlush(registry);
         phoss.receiveDocuments();
         assertThat(REQUESTS).containsExactly("GET /api/inbound/pull?limit=100");
         assertThat(PENDING).hasSize(1);
@@ -368,7 +403,7 @@ class PhossReceivingTest {
     }
 
     private static String transactionId(String instance) {
-        return new UUID(0, switch (instance) { case "one" -> 1; case "two" -> 2; default -> 3; }).toString();
+        return new UUID(0, switch (instance) { case "one" -> 1; case "two" -> 2; case "three" -> 3; case "four" -> 4; default -> throw new IllegalArgumentException(instance); }).toString();
     }
 
     private static void pending(String instance) {

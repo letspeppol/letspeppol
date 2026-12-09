@@ -16,6 +16,10 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface UblDocumentRepository extends JpaRepository<UblDocument, UUID> {
+    // Serialize PHOSS imports for a recipient even when there is no registry row to lock.
+    @Query(value = "select 1 from pg_advisory_xact_lock(1346916179, hashtext(:recipient))", nativeQuery = true)
+    int lockPhossInbox(@Param("recipient") String recipient);
+
     Optional<UblDocument> findByHashAndOwnerPeppolId(String hash, String ownerPeppolId);
 
     Optional<UblDocument> findByIdAndOwnerPeppolId(UUID id, String ownerPeppolId);
