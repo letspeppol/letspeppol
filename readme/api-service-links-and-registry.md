@@ -46,9 +46,6 @@ app-link decisions represented by "apply registry operation".
 
 [Scrada](https://www.scrada.be/peppol/) only needs a network registration for receiving. Send-only activation does not publish an SMP entry. Turning on receiving publishes invoices and credit notes, both ordinary and self-billed; turning it off withdraws that registration without disabling sending.
 
-PHOSS registration starts as a local **send-only association**, not public SMP registration. The settings API checks invoice metadata before setting the receiving flag. Polling still imports valid deliveries the AP accepted regardless of that flag. Use a dedicated native pull queue; the operator must provision SMP metadata and routing.
-See the [PHOSS integration guide](./phoss-access-point.md#receiving-by-polling) for the
-native list/download/ACK contract and the separately preserved HTTP-backend lab.
-Focused proof: [`PhossServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossServiceTest.java).
+PHOSS registration starts as a local **send-only association**. Proxy asks the AP to publish or withdraw the four billing document types when receiving changes; the AP manages SMP access. `receivingSetupRequired` indicates that the AP's receiver registration API is not available. Already accepted deliveries stay importable after withdrawal. See the [PHOSS registration guide](./phoss-access-point.md#registration-lifecycle) and [`PhossReceivingTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossReceivingTest.java).
 
 Return to the [API network flow guide](./api-network-flows.md).

@@ -78,17 +78,23 @@ public class LabSupport {
         require(sender.matches("9915:[A-Za-z0-9._-]+") && receiver.matches("9915:[A-Za-z0-9._-]+"), "Only local 9915 test participants are supported");
         require(!Files.exists(evidence), "Use a fresh evidence directory; never overwrite previous results");
         Files.createDirectories(evidence);
+        String proxy = "http://localhost:8086";
+        String receiverToken = null;
+        if (nativePull) {
+            receiverToken = request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null);
+            request("POST", proxy + "/sapi/registry?peppolId=" + encode(receiver), receiverToken,
+                    "application/json", "{\"name\":\"Native pull test receiver\",\"country\":\"BE\",\"language\":\"en\"}");
+            String settings = request("PUT", proxy + "/sapi/registry/settings?peppolId=" + encode(receiver), receiverToken,
+                    "application/json", "{\"receiveDocuments\":true}");
+            require(JSON.readTree(settings).path("receiveDocuments").asBoolean(), "Lab AP must confirm receiving registration before sending");
+            Files.writeString(evidence.resolve("receiver-settings.json"), settings);
+        }
         String documentId = "busdox-docid-qns::" + INVOICE + "::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1";
         String metadata = request("GET", "http://smp:8080/" + encode("iso6523-actorid-upis::" + receiver)
                 + "/services/" + encode(documentId), null, null, null);
         require(metadata.contains(AP + "/as4"), "Receiver must advertise the configured local AP");
         Files.writeString(evidence.resolve("smp-metadata.xml"), metadata);
         String token = request("GET", "http://auth:8080/token?" + encode(sender), null, null, null);
-        String proxy = "http://localhost:8086";
-        String availability = request("GET", proxy + "/sapi/registry/receiving-availability?peppolId=" + encode(receiver), token, null, null);
-        require("Configured PHOSS SMP".equals(JSON.readTree(availability).path("receivingSmpUrl").asText()),
-                "Proxy must look up the existing receiver directly in local SMP");
-        Files.writeString(evidence.resolve("proxy-smp-availability.json"), availability);
         // Production security chain stays enabled; anonymous registry access must be refused.
         var anonymous = HTTP.send(HttpRequest.newBuilder(URI.create(proxy + "/sapi/registry?peppolId=" + encode(sender))).GET().build(), HttpResponse.BodyHandlers.ofString());
         require(anonymous.statusCode() == 401, "Proxy must reject anonymous registry requests");
@@ -96,7 +102,6 @@ public class LabSupport {
                 "application/json", "{\"name\":\"Local PHOSS integration sender\",\"country\":\"GB\",\"language\":\"en\"}");
         Files.writeString(evidence.resolve("registration.json"), registration);
         require("PHOSS".equals(JSON.readTree(registration).path("accessPoint").asText()), "Sender must use PHOSS");
-        String receiverToken = nativePull ? request("GET", "http://auth:8080/token?" + encode(receiver), null, null, null) : null;
 
         Document sample = parse(Files.readString(Path.of("/support/sample.xml")));
         Document invoice = parse("<Invoice xmlns=\"" + INVOICE + "\"/>");

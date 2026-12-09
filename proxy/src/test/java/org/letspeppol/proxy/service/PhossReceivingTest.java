@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.letspeppol.proxy.config.Scheduler;
 import org.letspeppol.proxy.dto.PeppolSettings;
+import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.exception.ConflictException;
 import org.letspeppol.proxy.model.*;
 import org.letspeppol.proxy.repository.*;
@@ -51,7 +52,8 @@ class PhossReceivingTest {
     private static HttpServer server;
     private static Path tokenFile;
     private static volatile Runnable onAck = () -> {};
-    private static volatile int smpStatus;
+    private static volatile int registrationStatus;
+    private static volatile String receiverPayload;
     private static volatile String pageOverride;
     private static volatile int pageStatus;
 
@@ -111,22 +113,22 @@ class PhossReceivingTest {
                     }
                     if (LOST_ACK_RESPONSE.getAndSet(false)) { code = 503; body = "response lost after commit"; }
                 }
-            } else if (path.startsWith("/api/")) {
-                code = 404;
+            } else if (path.equals("/api/receivers/" + RECIPIENT)) {
+                code = registrationStatus;
+                if (exchange.getRequestMethod().equals("PUT")) {
+                    receiverPayload = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                }
             } else {
-                code = smpStatus;
-                body = "<SignedServiceMetadata/>";
-                if (exchange.getRequestHeaders().containsKey("X-Token")) code = 403;
+                code = 404;
             }
             exchange.getResponseHeaders().set("Content-Type", path.endsWith("/payload") ? "application/octet-stream" : "application/json");
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(code, bytes.length);
-            exchange.getResponseBody().write(bytes);
+            exchange.sendResponseHeaders(code, code == 204 ? -1 : bytes.length);
+            if (code != 204) exchange.getResponseBody().write(bytes);
             exchange.close();
         });
         server.start();
         properties.add("phoss.ap-url", () -> "http://127.0.0.1:" + server.getAddress().getPort());
-        properties.add("phoss.smp-url", () -> "http://127.0.0.1:" + server.getAddress().getPort());
         properties.add("phoss.token-file", tokenFile::toString);
     }
 
@@ -149,7 +151,7 @@ class PhossReceivingTest {
         cleanup();
         PENDING.clear(); COMPLETED.clear(); PAYLOADS.clear(); REQUESTS.clear();
         FAILED_ACKS.set(0); PAGE_SIZE.set(100); LOST_ACK_RESPONSE.set(false);
-        COMMITTED_AT_ACK.set(false); smpStatus = 200; pageOverride = null;
+        COMMITTED_AT_ACK.set(false); registrationStatus = 204; receiverPayload = null; pageOverride = null;
         pageStatus = 200; balanceBefore = balance.get();
         onAck = () -> COMMITTED_AT_ACK.set(countDocuments() > 0);
         Registry registry = new Registry(RECIPIENT, AccessPoint.PHOSS, Map.of());
@@ -260,7 +262,8 @@ class PhossReceivingTest {
         verify(backups, times(1)).backupFile(any());
     }
 
-    @Test void concurrentPollersCreateOneDocumentAndIdempotentlyAcknowledge() {
+    @Test void concurrentPollersImportOnceEvenWithoutAPeppolRegistration() {
+        registries.deleteById(RECIPIENT);
         var first = CompletableFuture.runAsync(phoss::receiveDocuments);
         var second = CompletableFuture.runAsync(phoss::receiveDocuments);
         CompletableFuture.allOf(first, second).join();
@@ -333,26 +336,61 @@ class PhossReceivingTest {
         assertThat(PENDING).isEmpty();
     }
 
-    @Test void importsAllFourProfilesEvenWithReceivingDisabled() {
-        assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(false)).receiveDocuments()).isFalse();
-        assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(null)).receiveDocuments()).isFalse();
-        smpStatus = 404;
-        assertThatThrownBy(() -> registryService.updateSettings(RECIPIENT, new PeppolSettings(true))).isInstanceOf(ConflictException.class);
-        assertThat(registries.findById(RECIPIENT).orElseThrow().getReceiveDocuments()).isFalse();
+    @Test void publishesImportsAndWithdrawsAllFourProfilesThroughTheAp() {
+        registryService.unregister(RECIPIENT);
+        var registration = new RegistrationRequest("Test receiver", "EN", "BE");
+        assertThat(registryService.register(RECIPIENT, registration, AccessPoint.PHOSS).peppolActive()).isTrue();
+        assertThat(registries.findById(RECIPIENT).orElseThrow().getVariables()).containsExactlyEntriesOf(Map.of("c1Country", "BE"));
+        assertThat(REQUESTS).isEmpty();
+        assertThat(registryService.getSettings(RECIPIENT)).isEqualTo(new PeppolSettings(false));
+        var receiving = new PeppolSettings(true);
+        registrationStatus = 404;
+        assertThatThrownBy(() -> registryService.updateSettings(RECIPIENT, receiving)).isInstanceOf(ConflictException.class);
+        var afterFailure = registries.findById(RECIPIENT).orElseThrow();
+        assertThat(afterFailure.getAccessPoint()).isEqualTo(AccessPoint.PHOSS);
+        assertThat(afterFailure.getReceiveDocuments()).isFalse();
 
+        registrationStatus = 204;
+        REQUESTS.clear();
+        assertThat(registryService.updateSettings(RECIPIENT, receiving)).isEqualTo(receiving);
+        var body = JSON.readTree(receiverPayload);
+        assertThat(body.size()).isEqualTo(1);
+        var types = body.path("documentTypes");
+        assertThat(types).hasSize(4);
         String[] instances = {"one", "two", "three", "four"};
         for (var profile : PhossDocumentProfile.values()) {
+            assertThat(types).anySatisfy(type -> {
+                assertThat(type.path("documentId").asText()).isEqualTo(profile.qualifiedDocumentId());
+                assertThat(type.path("processId").asText()).isEqualTo(profile.qualifiedProcessId());
+            });
             String instance = instances[profile.ordinal()];
             if (!instance.equals("one")) pending(instance);
             setProfile(instance, profile, profile.type().isSelfBilling());
         }
-        phoss.receiveDocuments();
+        registryService.register(RECIPIENT, registration, AccessPoint.PHOSS);
+        assertThat(registryService.updateSettings(RECIPIENT, receiving)).isEqualTo(receiving);
+        String path = "/api/receivers/" + RECIPIENT.replace(":", "%3A");
+        assertThat(REQUESTS).containsExactly("PUT " + path);
 
+        phoss.receiveDocuments();
         assertThat(PENDING).isEmpty();
         assertThat(COMPLETED).hasSize(4);
         var inbox = receiver.findAllNew(RECIPIENT, 100);
         assertThat(inbox).extracting(d -> d.type()).containsExactlyInAnyOrder(DocumentType.values());
         assertThat(inbox).allSatisfy(d -> assertThat(d.partnerPeppolId()).isEqualTo(SENDER));
+
+        REQUESTS.clear();
+        assertThat(registryService.updateSettings(RECIPIENT, new PeppolSettings(false)).receiveDocuments()).isFalse();
+        assertThat(REQUESTS).containsExactly("DELETE " + path);
+        var withdrawn = registries.findById(RECIPIENT).orElseThrow();
+        assertThat(withdrawn.getAccessPoint()).isEqualTo(AccessPoint.PHOSS);
+        assertThat(withdrawn.getVariables()).doesNotContainKey("apReceiver");
+
+        // The AP can still have accepted a delivery before the withdrawal took effect.
+        pending("five");
+        phoss.receiveDocuments();
+        assertThat(COMPLETED).containsKey(transactionId("five"));
+        assertThat(receiver.findAllNew(RECIPIENT, 100)).hasSize(5);
     }
 
     @ParameterizedTest
@@ -403,7 +441,7 @@ class PhossReceivingTest {
     }
 
     private static String transactionId(String instance) {
-        return new UUID(0, switch (instance) { case "one" -> 1; case "two" -> 2; case "three" -> 3; case "four" -> 4; default -> throw new IllegalArgumentException(instance); }).toString();
+        return new UUID(0, switch (instance) { case "one" -> 1; case "two" -> 2; case "three" -> 3; case "four" -> 4; case "five" -> 5; default -> throw new IllegalArgumentException(instance); }).toString();
     }
 
     private static void pending(String instance) {

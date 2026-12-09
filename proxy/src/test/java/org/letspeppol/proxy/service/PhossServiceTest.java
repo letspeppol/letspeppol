@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.letspeppol.proxy.config.PhossConfig;
-import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.exception.SendDocumentException;
 import org.letspeppol.proxy.model.*;
 import org.letspeppol.proxy.repository.RegistryRepository;
@@ -65,7 +64,6 @@ class PhossServiceTest {
         when(registries.findById("9915:sender")).thenReturn(Optional.of(new Registry("9915:sender", AccessPoint.PHOSS,
                 Map.of("c1Country", "BE"))));
         service = new PhossService(client, store, registries, new ObjectMapper(),
-                new PhossSmpClient(new PhossConfig().phossSmpWebClient(base)),
                 mock(UblDocumentRepository.class), mock(UblDocumentReceiverService.class), mock(PlatformTransactionManager.class));
         document = invoice();
         saved = new PhossSubmissionStore.Submission(document.getId(), "test-instance", "fingerprint", Instant.now(), false, null, null);
@@ -188,42 +186,6 @@ class PhossServiceTest {
     void malformedOrUncorrelatedStatusIsNotSuccess(String body) {
         responseBody = body;
         assertThat(service.getStatus(document)).isNull();
-    }
-
-    @Test
-    void registrationIsLocalSendOnlyAndDoesNotWriteToSmp() {
-        var registry = new Registry("9915:sender", AccessPoint.NONE, null);
-        service.register(registry, new RegistrationRequest("Local sender", "en", "BE"));
-        assertThat(registry.getReceiveDocuments()).isFalse();
-        assertThat(registry.getVariables()).containsEntry("registrationMode", "send-only");
-        service.unregister(registry.getPeppolId(), registry.getVariables());
-        assertThat(requests).isEmpty();
-        assertThatThrownBy(() -> service.receiveDocument(document)).isInstanceOf(UnsupportedOperationException.class);
-    }
-
-    @Test
-    void smpUsesEncodedIdentifiersWithoutApToken() {
-        responseBody = "<SignedServiceMetadata/>";
-        var smp = new PhossSmpClient(new PhossConfig().phossSmpWebClient(base));
-        assertThat(smp.getInvoiceMetadata("9915:receiver")).isEqualTo(responseBody);
-        assertThat(tokens).containsExactly("");
-        assertThat(requests.getFirst()).contains("iso6523-actorid-upis%3A%3A9915%3Areceiver/services/")
-                .contains("%23%23").doesNotContain("%253A");
-        responseCode = 404;
-        assertThat(smp.getInvoiceMetadata("9915:receiver")).isNull();
-        responseCode = 503;
-        assertThatThrownBy(() -> smp.getInvoiceMetadata("9915:receiver"))
-                .isInstanceOf(IllegalStateException.class).hasMessage("PHOSS SMP lookup unavailable");
-    }
-
-    @Test
-    void participantAvailabilityUsesReadOnlySmpWithoutCredentialsOrDockerUrlsInResponse() {
-        responseBody = "<SignedServiceMetadata/>";
-        assertThat(service.getReceivingAvailability("9915:receiver").receivingSmpUrl())
-                .isEqualTo("Configured PHOSS SMP");
-        assertThat(tokens).containsExactly("");
-        responseCode = 404;
-        assertThat(service.getReceivingAvailability("9915:receiver").receivingSmpUrl()).isNull();
     }
 
     @Test

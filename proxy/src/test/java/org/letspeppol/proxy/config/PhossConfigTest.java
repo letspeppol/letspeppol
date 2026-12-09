@@ -38,24 +38,21 @@ class PhossConfigTest {
     void enabledWithCompleteConfiguration() throws Exception {
         Path token = directory.resolve("token");
         Files.writeString(token, "server-side-secret");
-        runner.withPropertyValues("phoss.enabled=true", "phoss.ap-url=http://ap:8080", "phoss.smp-url=http://smp:8080",
-                        "phoss.token-file=" + token)
-                .run(c -> assertThat(c).hasNotFailed().hasSingleBean(PhossService.class)
-                        .hasBean("phossApWebClient").hasBean("phossSmpWebClient"));
+        runner.withPropertyValues("phoss.enabled=true", "phoss.ap-url=http://ap:8080", "phoss.token-file=" + token)
+                .run(c -> assertThat(c).hasNotFailed().hasSingleBean(PhossService.class).hasBean("phossApWebClient"));
     }
 
     @Test
     void enabledFailsOnEmptyTokenWithoutDisclosingIt() throws Exception {
         Path token = directory.resolve("token");
         Files.writeString(token, "\n");
-        runner.withPropertyValues("phoss.enabled=true", "phoss.ap-url=http://ap:8080", "phoss.smp-url=http://smp:8080",
-                        "phoss.token-file=" + token)
+        runner.withPropertyValues("phoss.enabled=true", "phoss.ap-url=http://ap:8080", "phoss.token-file=" + token)
                 .run(c -> assertThat(c.getStartupFailure()).hasRootCauseMessage("PHOSS token file must contain one nonempty token"));
     }
 
     @Test
-    void rejectsCredentialsEmbeddedInSmpUrl() {
-        assertThatThrownBy(() -> new PhossConfig().phossSmpWebClient("http://user:secret@smp:8080"))
+    void rejectsCredentialsEmbeddedInApUrl() {
+        assertThatThrownBy(() -> new PhossConfig().phossApWebClient("http://user:secret@ap:8080", null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("secret");
     }
 }

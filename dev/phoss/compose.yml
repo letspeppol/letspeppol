@@ -42,7 +42,6 @@ services:
       PEPPOL_ACCESS_POINT: PHOSS
       PHOSS_ENABLED: 'true'
       PHOSS_AP_URL: ${PHOSS_AP_URL:-http://ap:8080}
-      PHOSS_SMP_URL: http://smp:8080
       PHOSS_TOKEN_FILE: /run/secrets/phoss-token
       E_INVOICE_ORGANISATION_API_KEY: ''
       SCRADA_COMPANY_KEY: ''

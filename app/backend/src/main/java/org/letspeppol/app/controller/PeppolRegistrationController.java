@@ -34,7 +34,7 @@ public class PeppolRegistrationController {
     }
 
     @GetMapping("/settings")
-    @Operation(summary = "Get company receiving settings", description = "Returns the receiving setting reported by the registered access point.")
+    @Operation(summary = "Get company receiving settings", description = "Returns whether the current company can receive Peppol documents and whether receiving needs setup.")
     public PeppolSettings getSettings(@AuthenticationPrincipal Jwt jwt) {
         return peppolRegistrationService.getSettings(JwtUtil.getPeppolId(jwt));
     }

@@ -7,6 +7,7 @@ import org.letspeppol.proxy.dto.StatusReport;
 import org.letspeppol.proxy.dto.recommand.PeppolReceipt;
 import org.letspeppol.proxy.exception.ConflictException;
 import org.letspeppol.proxy.exception.SendDocumentException;
+import org.letspeppol.proxy.exception.ServiceUnavailableException;
 import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.DocumentDirection;
 import org.letspeppol.proxy.model.Registry;
@@ -17,6 +18,7 @@ import org.letspeppol.proxy.util.HashUtil;
 import org.letspeppol.proxy.util.PhossDocumentProfile;
 import org.letspeppol.proxy.util.PhossEnvelope;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpMethod;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,6 +28,7 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -33,24 +36,27 @@ import java.util.UUID;
 
 @Slf4j
 public class PhossService implements AccessPointServiceInterface {
+    private static final String AP_RECEIVER = "apReceiver";
+    private static final String RECEIVER_PATH = "/api/receivers/{peppolId}";
+    private static final Map<String, ?> RECEIVER_REQUEST = Map.of("documentTypes", Arrays.stream(PhossDocumentProfile.values())
+            .map(p -> Map.of("documentId", p.qualifiedDocumentId(), "processId", p.qualifiedProcessId()))
+            .toList());
+
     private final WebClient ap;
     private final PhossSubmissionStore submissions;
     private final RegistryRepository registries;
     private final ObjectMapper json;
-    private final PhossSmpClient smp;
     private final UblDocumentRepository documents;
     private final UblDocumentReceiverService receiver;
     private final TransactionTemplate transactions;
 
     public PhossService(@Qualifier("phossApWebClient") WebClient ap, PhossSubmissionStore submissions,
-                        RegistryRepository registries, ObjectMapper json, PhossSmpClient smp,
-                        UblDocumentRepository documents, UblDocumentReceiverService receiver,
+                        RegistryRepository registries, ObjectMapper json, UblDocumentRepository documents, UblDocumentReceiverService receiver,
                         PlatformTransactionManager transactionManager) {
         this.ap = ap;
         this.submissions = submissions;
         this.registries = registries;
         this.json = json;
-        this.smp = smp;
         this.documents = documents;
         this.receiver = receiver;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -58,6 +64,8 @@ public class PhossService implements AccessPointServiceInterface {
     }
 
     @Override public AccessPoint getType() { return AccessPoint.PHOSS; }
+
+    @Override public boolean supportsSendOnly() { return true; }
 
     @Override
     public void validateRegistration(String peppolId, RegistrationRequest data) {
@@ -67,35 +75,82 @@ public class PhossService implements AccessPointServiceInterface {
         }
     }
 
-    /** This is a local send-only association, not an SMP registration or public Peppol activation. */
+    /** Sending alone needs no SMP registration. Receiving is enabled separately through settings. */
     @Override
     public void register(Registry registry, RegistrationRequest data) {
         validateRegistration(registry.getPeppolId(), data);
-        registry.setVariables(Map.of("c1Country", data.country(), "registrationMode", "send-only"));
+        registry.setVariables(Map.of("c1Country", data.country()));
         registry.setReceiveDocuments(false);
     }
 
     @Override public void unregister(String peppolId, Map<String, Object> variables) {
-        // Only the caller's local association is removed. No remote metadata is owned by this adapter.
+        if (variables == null || !Boolean.TRUE.equals(variables.get(AP_RECEIVER))) return;
+        int status = receiverRequest(HttpMethod.DELETE, peppolId);
+        if (status == 409) throw new ConflictException("The PHOSS AP does not own this receiving registration");
+        if (status != 204) throw new ServiceUnavailableException("PHOSS AP could not withdraw receiving");
     }
 
     @Override public PeppolSettings getReceivingAvailability(String peppolId) {
-        return new PeppolSettings(false, smp.getInvoiceMetadata(peppolId) == null ? null : "Configured PHOSS SMP");
+        return switch (receiverRequest(HttpMethod.GET, peppolId)) {
+            case 204 -> new PeppolSettings(false);
+            case 409 -> new PeppolSettings(false, "PHOSS");
+            case 404 -> new PeppolSettings(false, null, true);
+            default -> throw new ServiceUnavailableException("PHOSS AP receiving availability is unavailable");
+        };
     }
 
     @Override public PeppolSettings getSettings(Registry registry) {
-        return new PeppolSettings(Boolean.TRUE.equals(registry.getReceiveDocuments()));
+        return Boolean.TRUE.equals(registry.getReceiveDocuments()) ? new PeppolSettings(true) : getReceivingAvailability(registry.getPeppolId());
     }
 
     @Override public PeppolSettings updateSettings(Registry registry, PeppolSettings settings) {
-        if (Boolean.TRUE.equals(settings.receiveDocuments())) {
-            if (smp.getInvoiceMetadata(registry.getPeppolId()) == null) {
-                throw new ConflictException("PHOSS receiver has no invoice metadata in the configured SMP");
+        Boolean receiving = settings.receiveDocuments();
+        if (receiving == null) return getSettings(registry);
+        if (receiving) {
+            if (!Boolean.TRUE.equals(registry.getReceiveDocuments())) enableReceiving(registry);
+        } else {
+            unregister(registry.getPeppolId(), registry.getVariables());
+            if (registry.getVariables() != null && registry.getVariables().containsKey(AP_RECEIVER)) {
+                var variables = new LinkedHashMap<>(registry.getVariables());
+                variables.remove(AP_RECEIVER);
+                registry.setVariables(variables);
             }
         }
-        // This local switch does not provision SMP or prove participant ownership/routing.
-        if (settings.receiveDocuments() != null) registry.setReceiveDocuments(settings.receiveDocuments());
-        return getSettings(registry);
+        registry.setReceiveDocuments(receiving);
+        return new PeppolSettings(receiving);
+    }
+
+    private void enableReceiving(Registry registry) {
+        int status;
+        try {
+            status = receiverRequest(HttpMethod.PUT, registry.getPeppolId());
+        } catch (ServiceUnavailableException e) {
+            rememberApReceiver(registry);
+            throw e;
+        }
+        if (status == 409) throw new ConflictException("The PHOSS AP could not claim this receiving registration");
+        if (status == 404) throw new ConflictException("Enable the receiver registration API on the PHOSS AP first");
+        if (status < 400 || status >= 500) rememberApReceiver(registry);
+        if (status != 204) throw new ServiceUnavailableException("PHOSS AP could not confirm receiving registration");
+    }
+
+    private void rememberApReceiver(Registry registry) {
+        // If a write might have reached the AP, keep enough state to withdraw it later.
+        var variables = new LinkedHashMap<String, Object>();
+        if (registry.getVariables() != null) variables.putAll(registry.getVariables());
+        variables.put(AP_RECEIVER, true);
+        registry.setVariables(variables);
+    }
+
+    private int receiverRequest(HttpMethod method, String peppolId) {
+        PhossEnvelope.requireParticipant(peppolId);
+        var request = ap.method(method).uri(RECEIVER_PATH, peppolId);
+        if (method == HttpMethod.PUT) request.bodyValue(RECEIVER_REQUEST);
+        try {
+            return request.exchangeToMono(response -> response.releaseBody().thenReturn(response.statusCode().value())).block();
+        } catch (RuntimeException e) {
+            throw new ServiceUnavailableException("PHOSS AP receiver API is unavailable");
+        }
     }
 
     @Override
