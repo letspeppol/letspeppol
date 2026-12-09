@@ -1,9 +1,8 @@
 # Public discovery and aggregate statistics
 
-This flow groups unauthenticated discovery and aggregate-statistics APIs. App caches or refreshes
-third-party aggregate data; Proxy exposes its own registered-company count.
+These endpoints don't require a login. App looks up companies in Peppol Directory and caches donation totals. Proxy provides its own registered-company count.
 
-Executable proof: [`PublicApiNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/PublicApiNetworkFlowTest.java) proves Peppol Directory and Proxy aggregate calls, and [`StatsControllerTest`](../proxy/src/test/java/org/letspeppol/proxy/controller/StatsControllerTest.java) proves the public Proxy result. The App and Proxy OpenAPI tests validate route coverage.
+Executable proof: [`PublicApiNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/PublicApiNetworkFlowTest.java) and [`StatsControllerTest`](../proxy/src/test/java/org/letspeppol/proxy/controller/StatsControllerTest.java).
 
 ```mermaid
 sequenceDiagram
@@ -14,7 +13,6 @@ sequenceDiagram
     participant Collective as Open Collective
     participant Proxy
 
-    Note over Visitor,Proxy: Proof: PublicApiNetworkFlowTest<br/>Proxy StatsControllerTest<br/>App and Proxy OpenApiDocumentationTest
     Visitor->>UI: Open public page or registration search
     UI->>App: GET /app/api/sponsors
     UI->>App: GET /app/api/sponsors/contributions
@@ -26,4 +24,4 @@ sequenceDiagram
     Proxy-->>UI: aggregate registered-company count
 ```
 
-Return to the [API network flow guide](./api-network-flows.md).
+[API network flows](./api-network-flows.md)

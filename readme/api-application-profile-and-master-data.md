@@ -1,11 +1,6 @@
 # Application profile and master data
 
-This flow groups authenticated company profile, partner, product, product-category, VAT reason,
-welcome notification, account-statistics, and accountant/customer APIs.
-
-Executable proof: [`CompanyNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/CompanyNetworkFlowTest.java) proves the profile cache-miss and user-token forwarding branch. [`OpenApiDocumentationTest`](../app/backend/src/test/java/org/letspeppol/app/OpenApiDocumentationTest.java) validates complete route/description coverage; repository behavior is covered by the App test suite.
-
-[`PeppolRegistrationNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/PeppolRegistrationNetworkFlowTest.java) proves the company Access Point lookup, service authentication, and missing-registration versus proxy-failure behavior.
+Executable proof: [`CompanyNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/CompanyNetworkFlowTest.java) covers loading a company profile from KYC. [`PeppolRegistrationNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/PeppolRegistrationNetworkFlowTest.java) covers the separate registry lookup in Proxy.
 
 ```mermaid
 sequenceDiagram
@@ -15,7 +10,6 @@ sequenceDiagram
     participant KYC
     participant Proxy
 
-    Note over User,KYC: Proof: CompanyNetworkFlowTest<br/>App OpenApiDocumentationTest<br/>DocumentRepositoryTotalsTest
     UI->>App: GET or PUT /app/sapi/company
     opt App has not cached the company profile
         App->>KYC: GET /kyc/sapi/company (forward user token)
@@ -23,9 +17,8 @@ sequenceDiagram
     opt Account page reads the current Access Point
         UI->>App: GET /app/sapi/company/peppol-registration (user token)
         App->>KYC: POST /kyc/auth/oauth2/token (client_credentials, service)
-        App->>Proxy: GET /proxy/sapi/registry?peppolId=JWT company (service token)
-        Proxy-->>App: peppolId, peppolActive, accessPoint
-        App-->>UI: current registration
+        App->>Proxy: GET /proxy/sapi/registry/registration-status?peppolId=JWT company (service token)
+        App-->>UI: current registration and provider capabilities
     end
     UI->>App: GET, POST, PUT, DELETE /app/sapi/partner and /search
     UI->>App: GET, POST, PUT, DELETE /app/sapi/product
@@ -42,16 +35,8 @@ sequenceDiagram
     end
 ```
 
-Master-data route coverage: `/app/sapi/partner/search`, `/app/sapi/partner/{id}`,
-`/app/sapi/product/{id}`, `/app/sapi/product-category/all`, and
-`/app/sapi/product-category/{id}` are the item/search variants represented by the grouped arrows.
+Item and search routes: `/app/sapi/partner/search`, `/app/sapi/partner/{id}`, `/app/sapi/product/{id}`, `/app/sapi/product-category/all`, and `/app/sapi/product-category/{id}`.
 
-The Access Point is read from the proxy's stored company registry, independently of the company
-profile loaded at login. The app derives the Peppol ID from the authenticated JWT. No provider
-field is stored in App or KYC. A missing registry entry returns inactive registration with
-`accessPoint: NONE`; proxy failures return 503 and the Account page shows that the provider is
-unavailable. The page refreshes the lookup after registration and unregistration.
+Account also uses `/app/sapi/company/peppol-registration/settings` and `/app/sapi/company/peppol-registration/receiving-availability`. App takes the company ID from the JWT. A missing registration returns `accessPoint: NONE`; a failed Proxy lookup returns 503. See [registry settings](./api-service-links-and-registry.md#send-only-and-receiving).
 
-Account also uses `/app/sapi/company/peppol-registration/settings` and `/app/sapi/company/peppol-registration/receiving-availability`.
-
-Return to the [API network flow guide](./api-network-flows.md).
+[API network flows](./api-network-flows.md)

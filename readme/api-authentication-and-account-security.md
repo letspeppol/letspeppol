@@ -1,10 +1,6 @@
 # Browser authentication, OAuth2, and account security
 
-This flow covers browser session discovery, password/TOTP and passkey login, OAuth2 Authorization
-Code with PKCE, JWT validation by downstream APIs, account ownership selection, and security-factor
-management.
-
-Executable proof: [`RegistrationTest`](../kyc/src/test/java/org/letspeppol/kyc/controller/RegistrationTest.java), method `oauth2AuthorizationCodeWithPkce`, plus the focused TOTP, passkey, password-reset, and OpenAPI documentation tests referenced in the diagram.
+Executable proof: [`RegistrationTest.oauth2AuthorizationCodeWithPkce`](../kyc/src/test/java/org/letspeppol/kyc/controller/RegistrationTest.java) covers browser login and token exchange.
 
 ```mermaid
 sequenceDiagram
@@ -13,7 +9,6 @@ sequenceDiagram
     participant KYC
     participant API as App or Proxy
 
-    Note over User,API: Proof: RegistrationTest.oauth2AuthorizationCodeWithPkce<br/>TotpAuthenticationSuccessHandlerTest<br/>PasskeyControllerBrowserAuthTest<br/>PasswordResetServiceTests<br/>KYC OpenApiDocumentationTest
     UI->>KYC: GET /kyc/auth/browser/session
     KYC-->>UI: session status + CSRF token
     alt Password, then optional TOTP
@@ -56,14 +51,8 @@ sequenceDiagram
     end
 ```
 
-`POST /kyc/sapi/account/ownership` records `lastUsed` only as a future default. The new company/role
-claims come from the explicit ownership selector on the PKCE authorization request. KYC stores that
-selector with the authorization code and revalidates it at exchange, so another tab changing
-`lastUsed` cannot alter the resulting token; see [Swap](./swap.md).
+`POST /kyc/sapi/account/ownership` sets `lastUsed` for next time. The token uses the company and role from the authorization request, so changing `lastUsed` in another tab doesn't affect the token exchange. See [switching companies](./swap.md).
 
-OAuth2 and OpenID Connect discovery remain at their standardized, issuer-derived
-`/.well-known/**` locations rather than moving under `/auth/**`; the public KYC reverse proxy must
-continue routing those locations to the authorization server. Their metadata advertises the grouped
-authorization, token, JWKS, UserInfo, and logout endpoints.
+Route OAuth2 and OpenID Connect discovery (`/.well-known/**`) to KYC at the issuer URL, not under `/auth/**`.
 
-Return to the [API network flow guide](./api-network-flows.md).
+[API network flows](./api-network-flows.md)

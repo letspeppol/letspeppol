@@ -1,9 +1,8 @@
 # Business-document lifecycle and Peppol transport
 
-This flow follows a business document from validation and local persistence through Proxy transport,
-status synchronization, download acknowledgement, cancellation, and user-visible state changes.
+App handles editing and validation. Proxy sends documents to the access point. App checks the status and tells Proxy when a document has been downloaded.
 
-Executable proof: [`DocumentNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/DocumentNetworkFlowTest.java) covers App-to-Proxy calls, while [`AppControllerTest`](../proxy/src/test/java/org/letspeppol/proxy/controller/AppControllerTest.java) covers Proxy's acting-user validation. OpenAPI documentation tests guard every route in the grouped notes.
+Executable proof: [`DocumentNetworkFlowTest`](../app/backend/src/test/java/org/letspeppol/app/service/DocumentNetworkFlowTest.java) covers App-to-Proxy calls. [`AppControllerTest`](../proxy/src/test/java/org/letspeppol/proxy/controller/AppControllerTest.java) checks acting-user authorization.
 
 ```mermaid
 sequenceDiagram
@@ -14,7 +13,6 @@ sequenceDiagram
     participant Proxy
     participant AP as Peppol Access Point
 
-    Note over User,AP: Proof: DocumentNetworkFlowTest<br/>Proxy AppControllerTest<br/>App and Proxy OpenApiDocumentationTest
     UI->>App: POST /app/sapi/document/validate
     UI->>App: GET /app/sapi/document and /{id}, /{id}/details, /{id}/pdf
     UI->>App: POST or PUT /app/sapi/document, /{id}
@@ -54,24 +52,14 @@ Archive jobs run in the background. They use the company from the user's access 
 
 ## Recommand send authorization failures
 
-When a Recommand send returns HTTP 401, Proxy checks `GET /api/v1/companies/{companyId}`.
-A 404 confirms that the stored company registration is stale: Proxy marks only that company's
-local registry entry as unregistered (`NONE`) and completes the document with a clear registration
-error. It preserves the registration variables for diagnosis and makes no remote deregistration call.
+If Recommand returns HTTP 401 on a send, Proxy checks `GET /api/v1/companies/{companyId}`. A 404 means the stored registration is stale. Proxy marks that company's local entry as `NONE` and fails the document. It keeps the registration variables for diagnosis and doesn't deregister anything remotely.
 
-If the lookup succeeds or fails for another reason (including HTTP 401), Proxy keeps the company
-registered. It allows three send attempts in total, an hour apart, and stops retrying 24 hours after
-the first authorization failure. Retry state is stored in the document's existing JSON details,
-so restarting Proxy does not reset the limit. A successful retry clears that state.
+For any other lookup result, Proxy keeps the registration and allows three send attempts in total, an hour apart, for up to 24 hours after the first authorization failure. Restarting Proxy doesn't reset the retry count. A successful retry clears it.
 
-Final failures use the existing `processedOn`/`processedStatus` fields, which App synchronizes and
-uses for its existing document-error notifications. Support can filter Proxy logs on
-`PEPPOL_SEND_AUTHORIZATION_FAILED` for the document ID, sender, provider, and missing-company result;
-`PEPPOL_SEND_AUTHORIZATION_RETRY` records scheduled retries. No separate support notification service
-or database migration is required.
+App reports final failures through its usual document notifications. In Proxy logs, look for `PEPPOL_SEND_AUTHORIZATION_FAILED` or `PEPPOL_SEND_AUTHORIZATION_RETRY`.
 
 Tests: [`RecommandServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/RecommandServiceTest.java),
 [`UblDocumentSchedulerServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/UblDocumentSchedulerServiceTest.java),
 and [`RegistryServiceTest`](../proxy/src/test/java/org/letspeppol/proxy/service/RegistryServiceTest.java).
 
-Return to the [API network flow guide](./api-network-flows.md).
+[API network flows](./api-network-flows.md)

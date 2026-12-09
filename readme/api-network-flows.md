@@ -1,16 +1,8 @@
 # API network flows
 
-## Purpose
+See [Swagger UI](https://be.letspeppol.org/api-docs.html) for request and response schemas. The paths here include the public `/kyc`, `/app`, or `/proxy` prefix. Omit the prefix when calling a service directly on the container network.
 
-This guide groups the implemented HTTP APIs by network responsibility. Each linked page contains a
-focused Mermaid sequence diagram, explains its authentication and trust boundaries, and points to
-an executable test that proves the flow.
-
-Endpoint-level request and response schemas remain in each service's generated OpenAPI document.
-Paths in these pages include the external `/kyc`, `/app`, or `/proxy` prefix added by Nginx. Calls
-made directly on the container network omit that prefix.
-
-For the detailed KYC onboarding scenarios, see [KYC and registration flows](./kyc.md).
+For company onboarding examples, see [KYC and registration flows](./kyc.md).
 
 ## API boundaries
 
@@ -23,12 +15,9 @@ For the detailed KYC onboarding scenarios, see [KYC and registration flows](./ky
 | `/.well-known/**` | OAuth2/OIDC discovery | Public; location is derived from the configured issuer |
 | `/sapi/**` | Protected API | KYC JWT; endpoint determines user or `service` scope |
 
-All KYC JWT consumers validate the signature through `/kyc/auth/oauth2/jwks`, expiry, audience
-`letspeppol-api`, and the configured issuer. The OAuth password and refresh-token grants are not
-enabled for the SPA. Traefik may route and rate-limit each `/kyc/auth/*` subgroup independently,
-while Spring Security retains the endpoint-specific authentication decisions.
+Services check each KYC JWT's signature using `/kyc/auth/oauth2/jwks`, as well as its expiry, `letspeppol-api` audience, and issuer. The browser app does not use password or refresh-token grants.
 
-## Flow documentation
+## Flows
 
 1. [Browser authentication, OAuth2, and account security](./api-authentication-and-account-security.md)
 2. [Registration, identity signing, and company activation](./api-registration-and-company-activation.md)
@@ -37,14 +26,4 @@ while Spring Security retains the endpoint-specific authentication decisions.
 5. [Business-document lifecycle and Peppol transport](./api-document-lifecycle.md)
 6. [Service links, registry control, and sponsor invoices](./api-service-links-and-registry.md)
 
-## How to read the flow pages
-
-Each page groups APIs that share a caller, trust boundary, or business lifecycle. A grouped arrow can
-represent closely related item, search, or action routes; the text below the diagram identifies those
-variants. The `Executable proof` link above every diagram points to the integration or focused test
-that validates the depicted behavior.
-
-The KYC, App, and Proxy `OpenApiDocumentationTest` classes enforce that every documented controller
-operation has a summary and description, every non-hidden implemented route occurs on one of the
-pages linked above, and every linked page contains both a Mermaid diagram and an executable-proof
-reference.
+When adding a public or protected endpoint, update the matching page. `OpenApiDocumentationTest` checks that the linked pages name every non-hidden route, include a diagram, and reference a test.

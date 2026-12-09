@@ -1,10 +1,8 @@
 # Service links, registry control, and sponsor invoices
 
-This flow groups authenticated service-link settings with service-scoped registry operations and
-sponsor-invoice submission. It distinguishes the user's access token from a service token carrying
-the acting-user authorization header.
+KYC manages service links and calls Proxy to change the Peppol registry. App sends sponsor invoices with a service token and passes the user's token in `X-Acting-User-Authorization`.
 
-Executable proof: [`RegistrationTest`](../kyc/src/test/java/org/letspeppol/kyc/controller/RegistrationTest.java) proves KYC's registry call; [`SponsorInvoiceServiceTest`](../app/backend/src/test/java/org/letspeppol/app/service/SponsorInvoiceServiceTest.java) proves client-credentials document submission; Proxy and KYC OpenAPI tests cover the management routes.
+Executable proof: [`RegistrationTest`](../kyc/src/test/java/org/letspeppol/kyc/controller/RegistrationTest.java) covers the KYC registry call. [`SponsorInvoiceServiceTest`](../app/backend/src/test/java/org/letspeppol/app/service/SponsorInvoiceServiceTest.java) covers the sponsor invoice call.
 
 ```mermaid
 sequenceDiagram
@@ -15,7 +13,6 @@ sequenceDiagram
     participant Proxy
     participant AP as Access Point
 
-    Note over Admin,AP: Proof: RegistrationTest<br/>SponsorInvoiceServiceTest<br/>KYC and Proxy OpenApiDocumentationTest
     UI->>KYC: GET /kyc/sapi/linked
     UI->>KYC: POST /kyc/sapi/linked/register
     UI->>KYC: POST /kyc/sapi/linked/unregister
@@ -29,7 +26,8 @@ sequenceDiagram
     KYC->>Proxy: GET /proxy/sapi/registry/registration-status
     KYC->>Proxy: GET or PUT /proxy/sapi/registry/settings
     KYC->>Proxy: GET /proxy/sapi/registry/receiving-availability
-    KYC->>Proxy: PUT /proxy/sapi/registry/unregister, /allow, or /reject
+    KYC->>Proxy: PUT /proxy/sapi/registry/unregister
+    KYC->>Proxy: PUT /proxy/sapi/registry/allow or /proxy/sapi/registry/reject
     KYC->>Proxy: DELETE /proxy/sapi/registry
     Proxy->>AP: apply registry operation
     opt Authenticated sponsor invoice
@@ -39,15 +37,14 @@ sequenceDiagram
     end
 ```
 
-Registry route coverage: `/proxy/sapi/registry/allow` and `/proxy/sapi/registry/reject` are the two
-app-link decisions represented by "apply registry operation".
+## Send-only and receiving
 
 `/proxy/sapi/registry/registration-status` returns `supportsSendOnly` for the company's current provider, or the default before registration. Account uses that flag, not the provider name, to choose which controls to show.
 
-For separate Send and Receive controls, Account sends `sendOnly=true` to KYC when activating. If Receive was selected, Account enables sending first, then requests receiving through `/proxy/sapi/registry/settings`. A receiving failure leaves sending enabled. Before activation, `/proxy/sapi/registry/receiving-availability` asks the default provider whether receiving can be enabled.
+For separate Send and Receive controls, Account sends `sendOnly=true` to KYC when activating. KYC checks admin access and forwards the flag and signed contract to Proxy. Omitting the flag keeps the provider's default behavior. If Receive was selected, Account enables sending first, then requests receiving through `/proxy/sapi/registry/settings`. A receiving failure leaves sending enabled. Before activation, `/proxy/sapi/registry/receiving-availability` can report a conflict or indicate that the operator needs to set up receiving.
 
-[Scrada](https://www.scrada.be/peppol/) only needs a network registration for receiving. Send-only activation does not publish an SMP entry. Turning on receiving publishes invoices and credit notes, both ordinary and self-billed; turning it off withdraws that registration without disabling sending.
+New receiving registrations include invoices and credit notes, both ordinary and self-billed. [Scrada](https://www.scrada.be/peppol/) only needs a network registration for receiving. [Recommand](../docs/recommand-company-settings.md) sets up all four types when it creates the company, then publishes them when needed. [E-Invoice](https://docs.e-invoice.be/admin-api#register-on-peppol) includes self-billing by default; our adapter uses its combined registration only.
 
-PHOSS registration starts as a local **send-only association**. Proxy asks the AP to publish or withdraw the four billing document types when receiving changes; the AP manages SMP access. `receivingSetupRequired` indicates that the AP's receiver registration API is not available. Already accepted deliveries stay importable after withdrawal. See the [PHOSS registration guide](./phoss-access-point.md#registration-lifecycle) and [`PhossReceivingTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossReceivingTest.java).
+For [PHOSS](./phoss-access-point.md#registration-lifecycle), Proxy asks the AP to publish or withdraw the records. `receivingSetupRequired` means the AP's receiver registration API is unavailable. Already accepted deliveries can still be imported after withdrawal; see [`PhossReceivingTest`](../proxy/src/test/java/org/letspeppol/proxy/service/PhossReceivingTest.java).
 
-Return to the [API network flow guide](./api-network-flows.md).
+[API network flows](./api-network-flows.md)
