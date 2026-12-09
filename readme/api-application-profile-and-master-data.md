@@ -52,4 +52,6 @@ field is stored in App or KYC. A missing registry entry returns inactive registr
 `accessPoint: NONE`; proxy failures return 503 and the Account page shows that the provider is
 unavailable. The page refreshes the lookup after registration and unregistration.
 
+Account also uses `/app/sapi/company/peppol-registration/settings` and `/app/sapi/company/peppol-registration/receiving-availability`.
+
 Return to the [API network flow guide](./api-network-flows.md).

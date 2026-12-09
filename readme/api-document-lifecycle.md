@@ -40,6 +40,18 @@ Document route coverage: the grouped App reads and actions include
 `/proxy/sapi/document/{id}/details` and the batch acknowledgement route
 `/proxy/sapi/document/downloaded`.
 
+## Download document archives
+
+Archive jobs run in the background. They use the company from the user's access token.
+
+| Request | What it does |
+| --- | --- |
+| `POST /app/sapi/download-jobs` | Queue a ZIP of finalized UBL documents for a date range. |
+| `GET /app/sapi/download-jobs` | List jobs and check their status. |
+| `GET /app/sapi/download-jobs/{id}/file` | Download the ZIP when the job is ready. |
+| `POST /app/sapi/download-jobs/{id}/retry` | Queue a failed job again. |
+| `DELETE /app/sapi/download-jobs/{id}` | Remove the job and its archive. |
+
 ## Recommand send authorization failures
 
 When a Recommand send returns HTTP 401, Proxy checks `GET /api/v1/companies/{companyId}`.
