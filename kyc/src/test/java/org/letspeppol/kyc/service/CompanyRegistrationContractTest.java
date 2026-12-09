@@ -76,7 +76,7 @@ class CompanyRegistrationContractTest {
     }
 
     @Test
-    void forwardsTheStoredAdminContractDuringRegistrationAndReregistration() {
+    void forwardsTheStoredAdminContractDuringRegistrationAndSendOnlyReregistration() {
         storage.storeContract(company.getPeppolId(), 42L, CONTRACT);
 
         assertThat(service.registerCompany(company).peppolActive()).isTrue();
@@ -84,11 +84,16 @@ class CompanyRegistrationContractTest {
         assertThat(registrationPath).isEqualTo("/sapi/registry?peppolId=0208:0685912734");
         assertThat(Base64.getDecoder().decode(registrationBody.path("signedContract").asText())).isEqualTo(CONTRACT);
         assertThat(registrationBody.path("name").asText()).isEqualTo("Example BV");
+        assertThat(registrationBody.path("sendOnly").asBoolean()).isFalse();
         assertThat(company.isRegisteredOnPeppol()).isTrue();
         verify(companyRepository).save(company);
 
         company.setRegisteredOnPeppol(false);
-        assertThat(service.registerCompany(company).peppolActive()).isTrue();
+        when(companyRepository.findByPeppolId(company.getPeppolId())).thenReturn(Optional.of(company));
+
+        assertThat(service.registerCompany(company.getPeppolId(), true).peppolActive()).isTrue();
+
+        assertThat(registrationBody.path("sendOnly").asBoolean()).isTrue();
         assertThat(Base64.getDecoder().decode(registrationBody.path("signedContract").asText())).isEqualTo(CONTRACT);
     }
 

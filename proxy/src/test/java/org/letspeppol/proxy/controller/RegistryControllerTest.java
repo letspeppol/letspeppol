@@ -94,6 +94,8 @@ class RegistryControllerTest {
         reset(context.getBean(RegistryService.class));
         when(accessPoints.get(AccessPoint.SCRADA)).thenReturn(scrada);
         when(accessPoints.get(AccessPoint.RECOMMAND)).thenReturn(recommand);
+        when(scrada.supportsSendOnly()).thenReturn(true);
+        when(recommand.supportsSendOnly()).thenReturn(true);
         doCallRealMethod().when(scrada).validateRegistration(anyString(), any());
         doCallRealMethod().when(recommand).validateRegistration(anyString(), any());
         registry = new Registry(ID, AccessPoint.SCRADA, Map.of("uuid", "original"));
@@ -124,7 +126,7 @@ class RegistryControllerTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = AccessPoint.class, names = {"SCRADA", "RECOMMAND"})
+    @EnumSource(value = AccessPoint.class, names = {"SCRADA", "RECOMMAND", "E_INVOICE"})
     void registrationStatusIncludesTheDefaultForCompaniesThatNeverRegistered(AccessPoint defaultAccessPoint) throws Exception {
         ReflectionTestUtils.setField(context.getBean(RegistryController.class), "accessPoint", defaultAccessPoint);
         when(context.getBean(RegistryService.class).get(ID)).thenThrow(new NotFoundException("No registration"));
@@ -134,25 +136,28 @@ class RegistryControllerTest {
                 .andExpect(jsonPath("$.peppolId").value(ID))
                 .andExpect(jsonPath("$.peppolActive").value(false))
                 .andExpect(jsonPath("$.accessPoint").value("NONE"))
-                .andExpect(jsonPath("$.defaultAccessPoint").value(defaultAccessPoint.name()));
+                .andExpect(jsonPath("$.defaultAccessPoint").value(defaultAccessPoint.name()))
+                .andExpect(jsonPath("$.supportsSendOnly").value(defaultAccessPoint != AccessPoint.E_INVOICE));
     }
 
     @Test
     void registrationStatusKeepsTheCurrentProviderSeparateFromTheDefault() throws Exception {
         var service = context.getBean(RegistryService.class);
-        when(service.get(ID)).thenReturn(new RegistryDto(ID, true, "RECOMMAND"));
+        when(service.get(ID)).thenReturn(new RegistryDto(ID, true, "E_INVOICE"));
 
         mvc.perform(get("/sapi/registry/registration-status").param("peppolId", ID))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessPoint").value("RECOMMAND"))
-                .andExpect(jsonPath("$.defaultAccessPoint").value("SCRADA"));
+                .andExpect(jsonPath("$.accessPoint").value("E_INVOICE"))
+                .andExpect(jsonPath("$.defaultAccessPoint").value("SCRADA"))
+                .andExpect(jsonPath("$.supportsSendOnly").value(false));
 
         when(service.get(ID)).thenReturn(new RegistryDto(ID, false, "NONE"));
         mvc.perform(get("/sapi/registry/registration-status").param("peppolId", ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.peppolActive").value(false))
                 .andExpect(jsonPath("$.accessPoint").value("NONE"))
-                .andExpect(jsonPath("$.defaultAccessPoint").value("SCRADA"));
+                .andExpect(jsonPath("$.defaultAccessPoint").value("SCRADA"))
+                .andExpect(jsonPath("$.supportsSendOnly").value(true));
     }
 
     @Test
@@ -186,9 +191,9 @@ class RegistryControllerTest {
 
     @Test
     void onlyBackendServicesCanUseTheInternalReceivingLookup() throws Exception {
-        when(recommand.getReceivingAvailability(ID)).thenReturn(new PeppolSettings(false, "https://other-smp.example"));
+        when(scrada.getReceivingAvailability(ID)).thenReturn(new PeppolSettings(false, "Peppol"));
         mvc.perform(get("/sapi/registry/receiving-availability").param("peppolId", ID))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.receivingSmpUrl").value("https://other-smp.example"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.receivingSmpUrl").value("Peppol"));
 
         mvc.perform(get("/sapi/registry/receiving-availability").param("peppolId", ID)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer user-token"))
@@ -196,19 +201,14 @@ class RegistryControllerTest {
         mvc.perform(get("/sapi/registry/receiving-availability").param("peppolId", ID)
                         .header(HttpHeaders.AUTHORIZATION, ""))
                 .andExpect(status().isUnauthorized());
-        verify(recommand, times(1)).getReceivingAvailability(ID);
+        verify(scrada, times(1)).getReceivingAvailability(ID);
     }
 
     @Test
-    void receivingLookupReportsUnavailableWhenRecommandIsNotConfigured() throws Exception {
-        var controller = new RegistryController(mock(AppLinkService.class), context.getBean(RegistryService.class),
-                repository, accessPoints, Optional.empty());
-        var withoutRecommand = MockMvcBuilders.standaloneSetup(controller)
-                .setControllerAdvice(new GlobalExceptionHandler()).build();
-
-        withoutRecommand.perform(get("/sapi/registry/receiving-availability").param("peppolId", ID))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.message").value("Recommand is not configured"));
+    void receivingLookupReportsUnavailableWhenTheDefaultProviderIsNotConfigured() throws Exception {
+        when(accessPoints.get(AccessPoint.SCRADA)).thenReturn(null);
+        mvc.perform(get("/sapi/registry/receiving-availability").param("peppolId", ID))
+                .andExpect(status().isServiceUnavailable());
     }
 
     @Test
@@ -417,8 +417,7 @@ class RegistryControllerTest {
         @Bean CorsConfigurationSource corsConfigurationSource() { return request -> new CorsConfiguration(); }
         @Bean GlobalExceptionHandler errors() { return new GlobalExceptionHandler(); }
         @Bean RegistryController controller(RegistryRepository repository, AccessPointServiceRegistry accessPoints, RegistryService registryService) {
-            return new RegistryController(mock(AppLinkService.class), registryService, repository, accessPoints,
-                    Optional.of(recommand()));
+            return new RegistryController(mock(AppLinkService.class), registryService, repository, accessPoints);
         }
         @Bean SecurityFilterChain security(HttpSecurity http) throws Exception {
             return new SecurityConfig().securityFilterChain(http);

@@ -111,6 +111,12 @@ public class RegistryService {
         if (registry.getAccessPoint() == accessPoint && accessPoint != AccessPoint.NONE) {
             return RegistryMapper.toDto(registry); // Activation retries must not change existing receiving settings.
         }
+        if (data != null && data.sendOnly()) {
+            var provider = accessPointServiceRegistry.get(accessPoint);
+            if (provider == null || !provider.supportsSendOnly()) {
+                throw new BadRequestException("The configured access point does not support send-only registration");
+            }
+        }
         unregister(registry, accessPoint);
         register(data, accessPoint, registry);
         return RegistryMapper.toDto(registryRepository.save(registry));

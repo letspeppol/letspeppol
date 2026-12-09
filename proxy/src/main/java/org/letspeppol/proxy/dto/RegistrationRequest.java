@@ -8,10 +8,18 @@ public record RegistrationRequest(
         String postalCode,
         String city,
         String vatNumber,
-        byte[] signedContract
+        byte[] signedContract,
+        Boolean sendOnly
 ) {
-    public RegistrationRequest(String name, String language, String country, String address,
-                               String postalCode, String city, String vatNumber) {
+    public RegistrationRequest {
+        sendOnly = Boolean.TRUE.equals(sendOnly);
+    }
+
+    public RegistrationRequest(String name, String language, String country, String address, String postalCode, String city, String vatNumber, byte[] signedContract) {
+        this(name, language, country, address, postalCode, city, vatNumber, signedContract, false);
+    }
+
+    public RegistrationRequest(String name, String language, String country, String address, String postalCode, String city, String vatNumber) {
         this(name, language, country, address, postalCode, city, vatNumber, null);
     }
 

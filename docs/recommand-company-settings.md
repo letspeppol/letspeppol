@@ -13,7 +13,7 @@ New registrations follow this sequence:
 1. Create the company with its VAT number, `isSmpRecipient: false`, and `skipDefaultCompanySetup: true`.
 2. Create only the company's `0208` identifier and the four document registrations.
 3. Verify the signed contract.
-4. Check availability of **only the 0208 address**. If it is available, set `isSmpRecipient: true`; otherwise leave the company send-only. An unavailable lookup also leaves it send-only.
+4. Unless `sendOnly=true` was requested, check availability of **only the 0208 address**. If it is available, set `isSmpRecipient: true`; otherwise leave the company send-only. An unavailable lookup also leaves it send-only.
 
 The VAT number remains company data for invoices and verification. The proxy never creates or checks a `9925` identifier during this registration flow. A failure before registration completes deletes the newly created company so it can be retried. A recipient conflict at final activation leaves the verified company send-only.
 

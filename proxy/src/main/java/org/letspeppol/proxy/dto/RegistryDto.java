@@ -4,9 +4,10 @@ public record RegistryDto(
         String peppolId,
         boolean peppolActive,
         String accessPoint,
-        String defaultAccessPoint
+        String defaultAccessPoint,
+        boolean supportsSendOnly
 ) {
     public RegistryDto(String peppolId, boolean peppolActive, String accessPoint) {
-        this(peppolId, peppolActive, accessPoint, null);
+        this(peppolId, peppolActive, accessPoint, null, false);
     }
 }

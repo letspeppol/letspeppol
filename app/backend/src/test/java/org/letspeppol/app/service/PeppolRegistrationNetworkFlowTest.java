@@ -38,7 +38,7 @@ class PeppolRegistrationNetworkFlowTest {
             uri.set(request.uri());
             authorization.set(request.requestHeaders().get("Authorization"));
             return response.header("Content-Type", "application/json").sendString(Mono.just("""
-                    {"peppolId":"0208:0123456789","peppolActive":true,"accessPoint":"SCRADA","defaultAccessPoint":"RECOMMAND"}
+                    {"peppolId":"0208:0123456789","peppolActive":true,"accessPoint":"SCRADA","defaultAccessPoint":"RECOMMAND","supportsSendOnly":true}
                     """));
         }).bindNow();
 
@@ -50,7 +50,7 @@ class PeppolRegistrationNetworkFlowTest {
                     .claim("peppolId", "0208:0123456789").build();
 
             assertThat(controller.getRegistration(jwt))
-                    .isEqualTo(new PeppolRegistrationDto("0208:0123456789", true, "SCRADA", "RECOMMAND"));
+                    .isEqualTo(new PeppolRegistrationDto("0208:0123456789", true, "SCRADA", "RECOMMAND", true));
             assertThat(uri.get()).isEqualTo("/sapi/registry/registration-status?peppolId=0208:0123456789");
             assertThat(authorization.get()).isEqualTo("Bearer service-token");
         } finally {
@@ -68,7 +68,7 @@ class PeppolRegistrationNetworkFlowTest {
         try {
             PeppolRegistrationService service = new PeppolRegistrationService(WebClient.create("http://localhost:" + server.port()));
             assertThat(service.get("0208:0123456789"))
-                    .isEqualTo(new PeppolRegistrationDto("0208:0123456789", false, "NONE", defaultAccessPoint));
+                    .isEqualTo(new PeppolRegistrationDto("0208:0123456789", false, "NONE", defaultAccessPoint, null));
         } finally {
             server.disposeNow();
         }

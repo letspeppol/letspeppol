@@ -41,12 +41,8 @@ sequenceDiagram
 
 Registry route coverage: `/proxy/sapi/registry/allow` and `/proxy/sapi/registry/reject` are the two
 app-link decisions represented by "apply registry operation".
-`/proxy/sapi/registry/registration-status` also reports the configured default provider;
-`/proxy/sapi/registry/settings` reads or updates provider-specific receiving settings.
-`/proxy/sapi/registry/receiving-availability` uses the configured local SMP when the
-default provider is PHOSS, otherwise Recommand discovery. PHOSS reports metadata
-availability without claiming that LetsPeppol receiving is enabled. It does not
-expose AP credentials or internal SMP URLs in its response.
+
+`/proxy/sapi/registry/registration-status` returns `supportsSendOnly` for the company's current provider, or the default before registration. `/proxy/sapi/registry/settings` reads or updates the active provider's receiving settings. `/proxy/sapi/registry/receiving-availability` asks the default provider whether receiving can be enabled.
 
 PHOSS registration starts as a local **send-only association**, not public SMP registration. The settings API checks invoice metadata before setting the receiving flag. Polling still imports valid deliveries the AP accepted regardless of that flag. Use a dedicated native pull queue; the operator must provision SMP metadata and routing.
 See the [PHOSS integration guide](./phoss-access-point.md#receiving-by-polling) for the

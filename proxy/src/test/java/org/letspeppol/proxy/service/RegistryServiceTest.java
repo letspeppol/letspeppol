@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.letspeppol.proxy.dto.RegistryDto;
 import org.letspeppol.proxy.dto.PeppolSettings;
 import org.letspeppol.proxy.dto.RegistrationRequest;
+import org.letspeppol.proxy.exception.BadRequestException;
 import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.Registry;
 import org.letspeppol.proxy.repository.RegistryRepository;
@@ -159,6 +160,21 @@ class RegistryServiceTest {
         assertThat(registry.getReceiveDocuments()).isFalse();
         assertThat(registry.getVariables()).containsExactlyEntriesOf(Map.of("companyId", "company-1"));
         verify(provider).unregister(registry.getPeppolId(), registry.getVariables());
+    }
+
+    @Test
+    void refusingSendOnlyWithACombinedProviderDoesNotChangeTheExistingRegistration() {
+        var repository = mock(RegistryRepository.class);
+        var providers = mock(AccessPointServiceRegistry.class);
+        var registry = new Registry("0208:0123456789", AccessPoint.SCRADA, Map.of());
+        when(repository.findByIdForSettings(registry.getPeppolId())).thenReturn(Optional.of(registry));
+        when(providers.get(AccessPoint.E_INVOICE)).thenReturn(mock(AccessPointServiceInterface.class));
+        var request = new RegistrationRequest("Example", "EN", "BE", null, null, null, null, null, true);
+
+        assertThatThrownBy(() -> new RegistryService(repository, providers).register(registry.getPeppolId(), request, AccessPoint.E_INVOICE))
+                .isInstanceOf(BadRequestException.class).hasMessageContaining("send-only");
+        assertThat(registry.getAccessPoint()).isEqualTo(AccessPoint.SCRADA);
+        verify(providers, never()).get(AccessPoint.SCRADA);
     }
 
     @Test

@@ -18,13 +18,10 @@ import org.letspeppol.proxy.repository.RegistryRepository;
 import org.letspeppol.proxy.service.AccessPointServiceRegistry;
 import org.letspeppol.proxy.service.AppLinkService;
 import org.letspeppol.proxy.service.RegistryService;
-import org.letspeppol.proxy.service.RecommandService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.Optional;
 
 /**
  * Registry endpoints are reachable only by trusted backend services (ROLE_SERVICE). The acting
@@ -44,7 +41,6 @@ public class RegistryController {
     private final RegistryService registryService;
     private final RegistryRepository registryRepository;
     private final AccessPointServiceRegistry accessPoints;
-    private final Optional<RecommandService> recommandService;
 
     @Value("${proxy.access-point}")
     private AccessPoint accessPoint;
@@ -58,13 +54,14 @@ public class RegistryController {
     @GetMapping("/registration-status")
     @Operation(summary = "Get registration state and default access point", description = "Includes the configured access point for new registrations, even when the company has never registered.")
     public RegistryDto getRegistrationStatus(@RequestParam String peppolId) {
+        RegistryDto registration;
         try {
-            RegistryDto registration = registryService.get(peppolId);
-            return new RegistryDto(registration.peppolId(), registration.peppolActive(),
-                    registration.accessPoint(), accessPoint.name());
+            registration = registryService.get(peppolId);
         } catch (NotFoundException ex) {
-            return new RegistryDto(peppolId, false, AccessPoint.NONE.name(), accessPoint.name());
+            registration = new RegistryDto(peppolId, false, AccessPoint.NONE.name());
         }
+        var provider = accessPoints.get(registration.peppolActive() ? AccessPoint.valueOf(registration.accessPoint()) : accessPoint);
+        return new RegistryDto(registration.peppolId(), registration.peppolActive(), registration.accessPoint(), accessPoint.name(), provider != null && provider.supportsSendOnly());
     }
 
     @PostMapping()
@@ -78,21 +75,17 @@ public class RegistryController {
     }
 
     @GetMapping("/settings")
-    @Operation(summary = "Get company Peppol settings", description = "Reads the receiving flag, fetching it from the provider when unknown, and checks the current receiving SMP for send-only companies.")
+    @Operation(summary = "Get company Peppol settings", description = "Reads the company's receiving settings from its registered access point.")
     public PeppolSettings getSettings(@RequestParam String peppolId) {
         return registryService.getSettings(peppolId);
     }
 
     @GetMapping("/receiving-availability")
-    @Operation(summary = "Check the current receiving SMP", description = "Looks up a Peppol identifier without requiring a local registration. Uses configured PHOSS SMP for PHOSS, otherwise Recommand discovery. Reserved for trusted backend services.")
+    @Operation(summary = "Check receiving availability", description = "Asks the default access point whether the company can activate receiving. No local registration is required.")
     public PeppolSettings getReceivingAvailability(@RequestParam String peppolId) {
-        if (accessPoint == AccessPoint.PHOSS) {
-            var phoss = accessPoints.get(AccessPoint.PHOSS);
-            if (phoss == null) throw new ServiceUnavailableException("PHOSS is not configured");
-            return phoss.getReceivingAvailability(peppolId);
-        }
-        return recommandService.orElseThrow(() -> new ServiceUnavailableException("Recommand is not configured"))
-                .getReceivingAvailability(peppolId);
+        var provider = accessPoints.get(accessPoint);
+        if (provider == null) throw new ServiceUnavailableException("The default access point is not configured");
+        return provider.getReceivingAvailability(peppolId);
     }
 
     @PutMapping("/settings")

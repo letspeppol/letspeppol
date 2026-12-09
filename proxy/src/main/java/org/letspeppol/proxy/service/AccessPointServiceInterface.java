@@ -13,6 +13,9 @@ public interface AccessPointServiceInterface {
 
     AccessPoint getType();
 
+    /** The adapter supports sending without a receiving registration and can toggle receiving separately. */
+    default boolean supportsSendOnly() { return false; }
+
     /** Check registration requirements without remote changes, including requirements for restoring a registration. */
     void validateRegistration(String peppolId, RegistrationRequest data);
 

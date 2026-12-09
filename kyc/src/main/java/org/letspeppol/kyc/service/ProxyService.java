@@ -37,31 +37,13 @@ public class ProxyService {
         return registryDto.peppolActive();
     }
 
-    public RegistrationResponse registerCompany(String peppolId, String companyName) {
-        return registerCompany(peppolId, companyName, null, null, null, null);
-    }
-
-    public RegistrationResponse registerCompany(String peppolId, String companyName, String address,
-                                                String postalCode, String city, String vatNumber) {
-        return registerCompany(peppolId, companyName, address, postalCode, city, vatNumber, null);
-    }
-
-    public RegistrationResponse registerCompany(String peppolId, String companyName, String address,
-                                                String postalCode, String city, String vatNumber,
-                                                byte[] signedContract) {
+    public RegistrationResponse registerCompany(String peppolId, String companyName, String address, String postalCode, String city, String vatNumber, byte[] signedContract, boolean sendOnly) {
         try {
+            // TODO: Use the company's language.
+            var request = new RegistrationRequest(companyName, "EN", "BE", address, postalCode, city, vatNumber, signedContract, sendOnly);
             RegistryDto registryDto = webClient.post()
                     .uri(uriBuilder -> uriBuilder.path("/sapi/registry").queryParam("peppolId", peppolId).build())
-                    .body(Mono.just(new RegistrationRequest(
-                            companyName,
-                            "EN", //TODO : not default NL
-                            "BE",
-                            address,
-                            postalCode,
-                            city,
-                            vatNumber,
-                            signedContract
-                    )), RegistrationRequest.class)
+                    .bodyValue(request)
                     .retrieve()
                     .bodyToMono(RegistryDto.class)
                     .blockOptional()

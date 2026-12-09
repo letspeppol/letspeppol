@@ -4,5 +4,6 @@ public record PeppolRegistrationDto(
         String peppolId,
         boolean peppolActive,
         String accessPoint,
-        String defaultAccessPoint
+        String defaultAccessPoint,
+        Boolean supportsSendOnly
 ) {}

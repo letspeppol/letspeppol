@@ -72,12 +72,15 @@ public class CompanyService {
         return companyRepository.save(company);
     }
 
-    public RegistrationResponse registerCompany(String peppolId) {
-        Company company = getByPeppolId(peppolId);
-        return registerCompany(company);
+    public RegistrationResponse registerCompany(String peppolId, boolean sendOnly) {
+        return registerCompany(getByPeppolId(peppolId), sendOnly);
     }
 
     public RegistrationResponse registerCompany(Company company) {
+        return registerCompany(company, false);
+    }
+
+    private RegistrationResponse registerCompany(Company company, boolean sendOnly) {
         if (company.isSuspended()) {
             log.info("Will not register suspended company {}", company.getName());
             return new RegistrationResponse(false, KycErrorCodes.PROXY_REGISTRATION_SUSPENDED, "Account is currently suspended");
@@ -86,19 +89,10 @@ public class CompanyService {
             log.info("Will skip registration for already registered company {}", company.getName());
             return new RegistrationResponse(true, KycErrorCodes.PROXY_REGISTRATION_NOT_NEEDED, "Account is already registered");
         }
-        var adminOwnership = ownershipRepository.findFirstByCompanyPeppolIdAndTypeOrderByLastUsedDesc(
-                company.getPeppolId(), AccountType.ADMIN)
+        var adminOwnership = ownershipRepository.findFirstByCompanyPeppolIdAndTypeOrderByLastUsedDesc(company.getPeppolId(), AccountType.ADMIN)
                 .orElseThrow(() -> new KycException(KycErrorCodes.NO_OWNERSHIP));
         byte[] signedContract = contractStorageService.getContract(company.getPeppolId(), adminOwnership.getAccount().getId());
-        RegistrationResponse registrationResponse = proxyService.registerCompany(
-                company.getPeppolId(),
-                company.getName(),
-                company.getStreet(),
-                company.getPostalCode(),
-                company.getCity(),
-                company.getVatNumber(),
-                signedContract
-        );
+        var registrationResponse = proxyService.registerCompany(company.getPeppolId(), company.getName(), company.getStreet(), company.getPostalCode(), company.getCity(), company.getVatNumber(), signedContract, sendOnly);
         log.info("Registering company for {} has Peppol active = {}", company.getPeppolId(), registrationResponse.peppolActive());
         company.setRegisteredOnPeppol(registrationResponse.peppolActive());
         companyRepository.save(company);

@@ -34,19 +34,19 @@ public class PeppolRegistrationController {
     }
 
     @GetMapping("/settings")
-    @Operation(summary = "Get company receiving settings")
+    @Operation(summary = "Get company receiving settings", description = "Returns the receiving setting reported by the registered access point.")
     public PeppolSettings getSettings(@AuthenticationPrincipal Jwt jwt) {
         return peppolRegistrationService.getSettings(JwtUtil.getPeppolId(jwt));
     }
 
     @GetMapping("/receiving-availability")
-    @Operation(summary = "Check receiving availability for the authenticated company", description = "Looks up the current SMP using the Peppol ID from the JWT. No company identifier parameter is accepted or required.")
+    @Operation(summary = "Check receiving availability", description = "Checks whether the default access point can activate receiving for the company in the JWT.")
     public PeppolSettings getReceivingAvailability(@AuthenticationPrincipal Jwt jwt) {
         return peppolRegistrationService.getReceivingAvailability(JwtUtil.getPeppolId(jwt));
     }
 
     @PutMapping("/settings")
-    @Operation(summary = "Update company receiving settings")
+    @Operation(summary = "Update company receiving settings", description = "Lets a company admin turn receiving on or off without changing sending.")
     public PeppolSettings updateSettings(@AuthenticationPrincipal Jwt jwt, @RequestBody PeppolSettings settings) {
         if (!"ADMIN".equals(jwt.getClaimAsString("accountType"))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only a company administrator can change Peppol settings");

@@ -73,6 +73,9 @@ public class RecommandService implements AccessPointServiceInterface {
     }
 
     @Override
+    public boolean supportsSendOnly() { return true; }
+
+    @Override
     public void validateRegistration(String peppolId, RegistrationRequest data) {
         parsePeppolId(peppolId);
         if (!peppolId.startsWith("0208:")) {
@@ -134,7 +137,7 @@ public class RecommandService implements AccessPointServiceInterface {
             verifyCompanyByContract(companyId, signedContract);
             boolean receiving = false;
             operation = "activate receiving";
-            if (canReceiveByDefault(peppolId)) {
+            if (!data.sendOnly() && canReceiveByDefault(peppolId)) {
                 try {
                     updateReceiving(companyId, true, registry);
                     receiving = true;

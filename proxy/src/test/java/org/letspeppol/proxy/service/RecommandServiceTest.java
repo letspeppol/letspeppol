@@ -123,6 +123,20 @@ class RecommandServiceTest {
         assertThat(requests.get(9).method()).isEqualTo("DELETE");
     }
 
+    @Test
+    void explicitSendOnlyStillConfiguresAllFourDocumentTypesWithoutPublishingReceiving() {
+        respondRegistrationSetup();
+        var registry = new Registry(ID, AccessPoint.RECOMMAND, null);
+        var data = new RegistrationRequest("Example BV", "EN", "BE", null, null, null, null, SIGNED_CONTRACT, true);
+
+        service.register(registry, data);
+
+        assertThat(registry.getReceiveDocuments()).isFalse();
+        assertThat(requests).noneMatch(r -> r.path().equals("/verify") || r.method().equals("PUT"));
+        assertThat(requests.stream().filter(r -> r.path().endsWith("/document-types")))
+                .extracting(r -> readBody(r).path("docTypeId").asText()).containsExactlyElementsOf(REQUIRED_TYPES);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{\"success\":true,\"isValid\":true}", "{}"})
     void registersSendOnlyWhen0208IsOccupiedOrLookupIsUncertain(String lookup) {

@@ -52,6 +52,8 @@ KYC saves the signed PDF under `CONTRACT_DATA_DIR/contracts` before requesting r
 The service-only registry request carries it as the Base64-encoded JSON field `signedContract`.
 Later activation attempts reload the company's ADMIN contract from the same storage.
 Registration is successful only after the access point confirms company activation.
+
+Company admins can request send-only activation with `POST /kyc/sapi/company/peppol/register?sendOnly=true`. KYC forwards both the flag and the stored contract. Omitting the flag keeps the provider's default behavior.
 If activation fails, the proxy attempts to delete the newly created company so registration
 can be retried. Failed cleanup is logged; the signed contract remains available in KYC.
 

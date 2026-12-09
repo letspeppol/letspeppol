@@ -83,12 +83,12 @@ public class CompanyController {
             @ApiResponse(responseCode = "424", description = "Access point registration failed", content = @Content(schema = @Schema(implementation = String.class))),
             @ApiResponse(responseCode = "503", description = "Registration temporarily unavailable")
     })
-    public ResponseEntity<?> register() {
+    public ResponseEntity<?> register(@RequestParam(defaultValue = "false") boolean sendOnly) {
         JwtInfo jwtInfo = jwtClaimExtractor.extract();
         if (jwtInfo.accountType() != AccountType.ADMIN) {
             throw new ForbiddenException(KycErrorCodes.NOT_ADMIN);
         }
-        RegistrationResponse registrationResponse = companyService.registerCompany(jwtInfo.peppolId());
+        RegistrationResponse registrationResponse = companyService.registerCompany(jwtInfo.peppolId(), sendOnly);
         if (registrationResponse.errorCode() == null) {
             if (jwtInfo.peppolActive() == registrationResponse.peppolActive()) {
                 if (registrationResponse.peppolActive()) {
