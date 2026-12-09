@@ -3,6 +3,7 @@ package org.letspeppol.proxy.service;
 import io.micrometer.core.instrument.Counter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.letspeppol.proxy.dto.PeppolSettings;
 import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.dto.StatusReport;
 import org.letspeppol.proxy.dto.scrada.*;
@@ -60,51 +61,94 @@ public class ScradaService implements AccessPointServiceInterface {
     }
 
     @Override
+    public boolean supportsSendOnly() { return true; }
+
+    @Override
     public void validateRegistration(String peppolId, RegistrationRequest data) {
         normalizePeppolId(peppolId);
-        if (data == null || data.name() == null || data.name().isBlank()
-                || data.country() == null || data.country().isBlank()) {
+        if (data == null || data.name() == null || data.name().isBlank() || data.country() == null || data.country().isBlank()) {
             throw new IllegalArgumentException("Company name and country are required for SCRADA registration");
         }
     }
 
-    /// DOCS : [Scrada : Register company](https://www.scrada.be/api-documentation/#tag/Peppol-inbound/paths/~1v1~1company~1%7BcompanyID%7D~1peppol~1register/post)
     @Override
     public void register(Registry registry, RegistrationRequest data) {
-        String peppolId = registry.getPeppolId();
-        validateRegistration(peppolId, data);
+        validateRegistration(registry.getPeppolId(), data);
+        var business = new BusinessEntity(data.name(), data.language(), data.country());
+        if (data.sendOnly()) {
+            // Scrada's outbound API does not require publishing the sender as a receiver.
+            registry.setVariables(Map.of("businessEntity", business));
+            registry.setReceiveDocuments(false);
+        } else {
+            registerReceiver(registry, business);
+        }
+    }
+
+    @Override
+    public PeppolSettings getReceivingAvailability(String peppolId) {
+        return new PeppolSettings(false, lookupParticipant(peppolId) == null ? null : "Peppol");
+    }
+
+    @Override
+    public PeppolSettings getSettings(Registry registry) {
+        return Boolean.TRUE.equals(registry.getReceiveDocuments()) ? new PeppolSettings(true) : getReceivingAvailability(registry.getPeppolId());
+    }
+
+    @Override
+    public PeppolSettings updateSettings(Registry registry, PeppolSettings settings) {
+        if (settings.receiveDocuments() == null || settings.receiveDocuments() == Boolean.TRUE.equals(registry.getReceiveDocuments())) {
+            return getSettings(registry);
+        }
+        var business = getBusinessEntity(registry);
+        if (settings.receiveDocuments()) {
+            registerReceiver(registry, business);
+        } else {
+            unregister(registry.getPeppolId(), registry.getVariables());
+            registry.setVariables(Map.of("businessEntity", business));
+            registry.setReceiveDocuments(false);
+        }
+        return new PeppolSettings(settings.receiveDocuments());
+    }
+
+    private BusinessEntity getBusinessEntity(Registry registry) {
+        var variables = registry.getVariables();
+        if (variables != null && variables.containsKey("businessEntity")) {
+            return objectMapper.convertValue(variables.get("businessEntity"), BusinessEntity.class);
+        }
+        // Older receiving registrations stored only the UUID. Save their details before removing the SMP record.
+        JsonNode participant = lookupParticipant(registry.getPeppolId());
+        if (participant == null || !participant.path("businessEntity").isObject()) {
+            throw new ServiceUnavailableException("Scrada did not return the existing receiver's business details");
+        }
+        var business = objectMapper.convertValue(participant.path("businessEntity"), BusinessEntity.class);
+        if (business.name() == null || business.countryCode() == null || business.languageCode() == null) {
+            throw new ServiceUnavailableException("Scrada returned incomplete business details");
+        }
+        return business;
+    }
+
+    private JsonNode lookupParticipant(String peppolId) {
+        try {
+            return scradaWebClient.get()
+                    .uri("/lookup/{scheme}/{id}", PARTICIPANT_SCHEME, normalizePeppolId(peppolId))
+                    .retrieve().bodyToMono(JsonNode.class).blockOptional()
+                    .orElseThrow(() -> new ServiceUnavailableException("Scrada returned no participant information"));
+        } catch (WebClientResponseException.NotFound e) {
+            return null;
+        }
+    }
+
+    /// DOCS : [Scrada : Register company](https://www.scrada.be/api-documentation/#tag/Peppol-inbound/paths/~1v1~1company~1%7BcompanyID%7D~1peppol~1register/post)
+    private void registerReceiver(Registry registry, BusinessEntity business) {
         try {
             RegisterRequest registerRequest = new RegisterRequest(
-                    new ParticipantIdentifier(
-                            PARTICIPANT_SCHEME,
-                            peppolId
-                    ),
-                    new BusinessEntity(
-                            data.name(),
-                            data.language(),
-                            data.country()
-                    ),
+                    new ParticipantIdentifier(PARTICIPANT_SCHEME, registry.getPeppolId()), business,
                     List.of(
-                            new DocumentType(
-                                    INVOICES_SCHEME,
-                                    INVOICES_VALUE,
-                                    new ProcessIdentifier(
-                                            PROCESS_SCHEME,
-                                            PROCESS_VALUE
-                                    )
-                            ),
-                            new DocumentType(
-                                    CREDIT_NOTES_SCHEME,
-                                    CREDIT_NOTES_VALUE,
-                                    new ProcessIdentifier(
-                                            PROCESS_SCHEME,
-                                            PROCESS_VALUE
-                                    )
-                            )
-                    ),
-                    null
-            );
-            log.info("Scrada API request to {} with {}", "/register", objectMapper.writeValueAsString(registerRequest));
+                            new DocumentType(INVOICES_SCHEME, INVOICES_VALUE, new ProcessIdentifier(PROCESS_SCHEME, PROCESS_VALUE)),
+                            new DocumentType(CREDIT_NOTES_SCHEME, CREDIT_NOTES_VALUE, new ProcessIdentifier(PROCESS_SCHEME, PROCESS_VALUE)),
+                            new DocumentType(INVOICES_SCHEME, SELF_BILLING_INVOICES_VALUE, new ProcessIdentifier(PROCESS_SCHEME, SELF_BILLING_PROCESS_VALUE)),
+                            new DocumentType(CREDIT_NOTES_SCHEME, SELF_BILLING_CREDIT_NOTES_VALUE, new ProcessIdentifier(PROCESS_SCHEME, SELF_BILLING_PROCESS_VALUE))
+                    ), null);
             String uuid = scradaWebClient
                     .post()
                     .uri("/register")
@@ -116,7 +160,7 @@ public class ScradaService implements AccessPointServiceInterface {
                     .orElseThrow(() -> new IllegalStateException("Empty response from Scrada register company"));
 
             registerCounter.increment();
-            registry.setVariables(Map.of("uuid", uuid));
+            registry.setVariables(Map.of("uuid", uuid, "businessEntity", business));
             registry.setReceiveDocuments(true);
         } catch (WebClientResponseException e) { // HTTP error (non-2xx)
             String body = e.getResponseBodyAsString();
@@ -167,10 +211,7 @@ public class ScradaService implements AccessPointServiceInterface {
     /// DOCS : [Scrada : Deregister company](https://www.scrada.be/api-documentation/#tag/Peppol-inbound/paths/~1v1~1company~1%7BcompanyID%7D~1peppol~1deregister~1%7BparticipantIdentifierScheme%7D~1%7BparticipantIdentifierValue%7D/delete)
     @Override
     public void unregister(String peppolId, Map<String, Object> variables) {
-//        String uuid = Objects.toString(variables.get("uuid"), null);
-//        if (uuid == null || uuid.isEmpty()) {
-//            throw new IllegalStateException("Cannot unregister an empty uuid");
-//        }
+        if (variables == null || !variables.containsKey("uuid")) return; // Local send-only registration.
         try {
             String uuid = scradaWebClient
                 .delete()
@@ -357,7 +398,6 @@ public class ScradaService implements AccessPointServiceInterface {
     /// DOCS : [Scrada : Send sales invoice](https://www.scrada.be/api-documentation/#tag/Peppol/paths/~1v1~1company~1{companyID}~1peppol~1lookup/post)
     /// DOCS : [Scrada : Send self-billing invoice](https://www.scrada.be/api-documentation/#tag/Peppol-outbound/paths/~1v1~1company~1{companyID}~1peppol~1outbound~1selfBillingInvoice/post)
     /// DOCS : [Scrada : Get outbound document](https://www.scrada.be/api-documentation/#tag/Peppol-outbound/paths/~1v1~1company~1{companyID}~1peppol~1outbound~1document~1{documentID}~1ubl/get)
-    /// DOCS : [Scrada : Participant lookup](https://www.scrada.be/api-documentation/#tag/Peppol/paths/~1v1~1company~1{companyID}~1peppol~1lookup~1{scheme}~1{id}/get)
     /// DOCS : [Scrada : Party lookup (JSON)](https://www.scrada.be/api-documentation/#tag/Peppol/paths/~1v1~1company~1{companyID}~1peppol~1lookup/post)
 
 }

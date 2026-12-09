@@ -44,6 +44,8 @@ app-link decisions represented by "apply registry operation".
 
 `/proxy/sapi/registry/registration-status` returns `supportsSendOnly` for the company's current provider, or the default before registration. `/proxy/sapi/registry/settings` reads or updates the active provider's receiving settings. `/proxy/sapi/registry/receiving-availability` asks the default provider whether receiving can be enabled.
 
+[Scrada](https://www.scrada.be/peppol/) only needs a network registration for receiving. Send-only activation does not publish an SMP entry. Turning on receiving publishes invoices and credit notes, both ordinary and self-billed; turning it off withdraws that registration without disabling sending.
+
 PHOSS registration starts as a local **send-only association**, not public SMP registration. The settings API checks invoice metadata before setting the receiving flag. Polling still imports valid deliveries the AP accepted regardless of that flag. Use a dedicated native pull queue; the operator must provision SMP metadata and routing.
 See the [PHOSS integration guide](./phoss-access-point.md#receiving-by-polling) for the
 native list/download/ACK contract and the separately preserved HTTP-backend lab.

@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.Counter;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.letspeppol.proxy.dto.PeppolSettings;
 import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.exception.AlreadyRegisteredException;
 import org.letspeppol.proxy.exception.GlobalExceptionHandler;
@@ -17,7 +18,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,6 +28,74 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 class ScradaServiceTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void activatesSendingWithoutPublishingAndManagesReceivingSeparately(boolean legacyReceiver) throws Exception {
+        String id = "0208:0123456789";
+        var calls = new CopyOnWriteArrayList<String>();
+        var registration = new AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            calls.add(exchange.getRequestMethod() + " " + path);
+            String response = switch (path) {
+                case "/register" -> {
+                    registration.set(body);
+                    yield "\"uuid\"";
+                }
+                case "/lookup/iso6523-actorid-upis/0208:0123456789" -> """
+                        {"businessEntity":{"name":"Example","languageCode":"EN","countryCode":"BE"}}
+                        """;
+                default -> "\"uuid\"";
+            };
+            byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var mapper = new JsonMapper();
+            var service = new ScradaService(mock(UblDocumentReceiverService.class),
+                    WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), mock(Counter.class), mapper);
+            var registry = new Registry(id, AccessPoint.SCRADA, Map.of("uuid", "\"uuid\""));
+            registry.setReceiveDocuments(true);
+            String delete = "DELETE /deregister/iso6523-actorid-upis/" + id;
+            if (legacyReceiver) {
+                assertThat(service.updateSettings(registry, new PeppolSettings(false)).receiveDocuments()).isFalse();
+                assertThat(calls).containsExactly("GET /lookup/iso6523-actorid-upis/" + id, delete);
+                calls.clear();
+            } else {
+                service.register(registry, new RegistrationRequest("Example", "EN", "BE", null, null, null, null, null, true));
+                assertThat(registry.getReceiveDocuments()).isFalse();
+                service.unregister(id, registry.getVariables());
+                assertThat(calls).isEmpty();
+            }
+            // Exercise the same Map/Jackson conversion as a registry row round-tripped through the database.
+            registry.setVariables(mapper.readValue(mapper.writeValueAsString(registry.getVariables()), new tools.jackson.core.type.TypeReference<>() {}));
+            assertThat(service.updateSettings(registry, new PeppolSettings(true)).receiveDocuments()).isTrue();
+            var payload = mapper.readTree(registration.get());
+            assertThat(payload.path("businessEntity").path("name").asText()).isEqualTo("Example");
+            assertThat(payload.path("documentTypes")).hasSize(4);
+            for (DocumentType type : DocumentType.values()) {
+                String root = type.isInvoice() ? "Invoice" : "CreditNote";
+                String profile = type.isSelfBilling() ? "selfbilling" : "billing";
+                assertThat(payload.path("documentTypes")).anySatisfy(entry -> {
+                    assertThat(entry.path("value").asText()).contains("::" + root + "##").endsWith(":" + profile + ":3.0::2.1");
+                    assertThat(entry.path("processIdentifier").path("value").asText()).endsWith(":" + profile + ":01:1.0");
+                });
+            }
+            assertThat(service.updateSettings(registry, new PeppolSettings(false)).receiveDocuments()).isFalse();
+            assertThat(registry.getAccessPoint()).isEqualTo(AccessPoint.SCRADA);
+            assertThat(calls).containsExactly("POST /register", delete);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"errorCode\":110554,\"errorType\":1,\"defaultFormat\":\"Already registered\",\"parameters\":[\"0208:0123456789\",\"https://other-smp.example\"],\"innerErrors\":[]}",
