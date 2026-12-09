@@ -139,8 +139,8 @@ export class RegistrationService {
         return true;
     }
 
-    async registerCompany(): Promise<boolean> {
-        const response = await this.kycApi.httpClient.fetch('/sapi/company/peppol/register', { method: 'POST' });
+    async registerCompany(sendOnly = false): Promise<boolean> {
+        const response = await this.kycApi.httpClient.fetch(`/sapi/company/peppol/register?sendOnly=${sendOnly}`, { method: 'POST' });
         if (response.status === 204) {
             console.log("Was already registered");
             return true;

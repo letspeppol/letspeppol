@@ -34,11 +34,13 @@ export interface PeppolRegistrationDto {
     peppolActive: boolean;
     accessPoint: string | null;
     defaultAccessPoint?: string | null;
+    supportsSendOnly?: boolean | null;
 }
 
 export interface PeppolSettings {
     receiveDocuments: boolean;
     receivingSmpUrl?: string | null;
+    receivingSetupRequired?: boolean | null;
 }
 
 export interface Address {

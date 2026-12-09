@@ -16,13 +16,14 @@
     "company-info": "Company Info",
     "company-legal-name": "Company legal name",
     "confirm": {
-      "receiving-disable": "This company will stop receiving Peppol invoices, credit notes, self-billed invoices and self-billed credit notes in Let’s Peppol. Sending stays enabled. Apply this change now?",
+      "activate-sending-and-receiving": "Enable sending and receiving Peppol documents, including self-billed invoices and credit notes? If receiving cannot be enabled, sending may still be activated.",
+      "receiving-disable": "Turn off this company’s Peppol receiving registration? Sending stays enabled. Documents already accepted can still appear in the inbox.",
       "receiving-disable-title": "Stop receiving Peppol documents",
       "receiving-enable": "This company will receive Peppol invoices, credit notes, self-billed invoices and self-billed credit notes in Let’s Peppol. First unregister receiving with any other Peppol provider. Apply this change now?",
       "receiving-enable-title": "Allow receiving Peppol documents",
-      "sending-disable": "This company will stop sending and receiving Peppol invoices and credit notes, including self-billed documents, via Let’s Peppol. Apply this change now?",
-      "sending-enable": "Register this company to send Peppol invoices and credit notes via Let’s Peppol? Receiving is also enabled if its Peppol address is available. This change applies immediately.",
-      "sending-receiving-enable": "Register this company to send and receive Peppol invoices and credit notes through Scrada? Sending and receiving are enabled together. This change applies immediately."
+      "sending-disable": "Turn off Peppol sending and withdraw any receiving registration managed by Let’s Peppol for this company? Documents already accepted can still appear in the inbox.",
+      "sending-enable": "Register this company to send Peppol documents? Receiving stays off. This change applies immediately.",
+      "sending-receiving-enable": "Register this company to send and receive Peppol documents? This access point enables sending and receiving together. This change applies immediately."
     },
     "download-contract": "Download Contract",
     "email-notification-cc-list-incoming": "Incoming documents: email CC list",
@@ -44,8 +45,9 @@
       "self-billed-credit-notes": "Self-billing credit notes",
       "self-billed-invoices": "Self-billing invoices"
     },
-    "receiving-provider": "This company already receives Peppol documents through {{provider}} (SMP). Unregister receiving with that provider, then refresh to enable receiving here.",
+    "receiving-provider": "This company already has a receiving registration ({{provider}}). Ask the operator who manages it to check or remove it, then refresh.",
     "receiving-refresh": "Refresh",
+    "receiving-setup-required": "Ask your access point operator to configure receiving for this Peppol ID, then refresh.",
     "registration-failed": {
       "contact-provider": "Your Peppol ID is currently registered with {{provider}}. Please contact them to unregister it, then log in and try activating again.",
       "contact-us": "Registration was not finalized. Please contact support at support@letspeppol.org for the next steps.",

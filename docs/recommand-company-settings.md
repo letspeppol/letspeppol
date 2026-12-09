@@ -1,6 +1,6 @@
 # Recommand company settings
 
-The Account page has two Peppol checkboxes: **Send Peppol documents** and **Receive Peppol documents**. Receiving lists invoices, credit notes, self-billed invoices, and self-billed credit notes. Changes apply immediately after confirmation in an amber warning modal. Removing sending also removes receiving; confirmation modals explain the consequences. The main Save and Cancel actions only affect the other account fields.
+In Account → Peppol Settings, **Send** can be enabled on its own. Turning on **Receive** also turns on sending if needed, and sending stays on if receiving cannot be enabled. Turning off receiving leaves sending on. These changes apply as soon as you confirm them; the Account **Save** button is for other settings.
 
 Self-billing is part of the standard receiving setup. There is no separate option to disable it. Every company is configured for ordinary invoices and credit notes plus self-billed invoices and credit notes, including companies that currently send only. Turning receiving off stops delivery of all four types until it is turned on again.
 
@@ -14,6 +14,8 @@ New registrations follow this sequence:
 2. Create only the company's `0208` identifier and the four document registrations.
 3. Verify the signed contract.
 4. Unless `sendOnly=true` was requested, check availability of **only the 0208 address**. If it is available, set `isSmpRecipient: true`; otherwise leave the company send-only. An unavailable lookup also leaves it send-only.
+
+Account activates sending first and enables receiving separately.
 
 The VAT number remains company data for invoices and verification. The proxy never creates or checks a `9925` identifier during this registration flow. A failure before registration completes deletes the newly created company so it can be retried. A recipient conflict at final activation leaves the verified company send-only.
 

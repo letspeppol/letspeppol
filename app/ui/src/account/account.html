@@ -94,10 +94,10 @@
                         </div>
                     </div>
                     <label if.bind="!accessPointLoading" class="field checkbox">
-                        <input type="checkbox" checked.to-view="sendingAllowed" change.trigger="changeSending($event)" disabled.bind="!canEditPeppolSettings || accountSaving" />
-                        <span t.bind="isScrada ? 'account.send-and-receive-peppol-documents' : 'account.allow-sending'">Send Peppol documents</span>
+                        <input type="checkbox" checked.to-view="sendingAllowed" change.trigger="changeSending($event)" disabled.bind="!canChangeSending" />
+                        <span t.bind="combinedRegistration ? 'account.send-and-receive-peppol-documents' : 'account.allow-sending'">Send Peppol documents</span>
                     </label>
-                    <template if.bind="supportsPeppolSettings">
+                    <template if.bind="supportsSendOnly">
                         <span if.bind="peppolSettingsLoading" t="account.peppol-settings-loading">Loading Peppol settings…</span>
                         <div if.bind="peppolSettingsFailed" role="alert">
                             <span t="account.peppol-settings-unavailable">Peppol settings are unavailable.</span>
@@ -109,7 +109,8 @@
                                 <span t="account.receive-peppol-documents">Receive Peppol documents</span>
                             </label>
                             <div if.bind="receivingBlocked" id="peppol-receiving-provider" class="peppol-receiving-provider" role="status">
-                                <p t="account.receiving-provider" t-params.bind="{ provider: peppolSettings.receivingSmpUrl }">This company already receives Peppol documents through another provider.</p>
+                                <p if.bind="peppolSettings.receivingSetupRequired" t="account.receiving-setup-required">Ask your operator to configure receiving, then refresh.</p>
+                                <p else t="account.receiving-provider" t-params.bind="{ provider: peppolSettings.receivingSmpUrl }">This company already has a receiving registration.</p>
                                 <button type="button" class="btn" click.trigger="refreshReceivingSettings()" disabled.bind="accountSaving || peppolSettingsLoading || accessPointLoading" t="account.receiving-refresh">Refresh</button>
                             </div>
                             <ul if.bind="!receivingBlocked" id="peppol-received-document-types" class="peppol-document-types">

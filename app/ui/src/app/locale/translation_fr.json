@@ -16,13 +16,14 @@
     "company-info": "Informations société",
     "company-legal-name": "Dénomination sociale",
     "confirm": {
-      "receiving-disable": "Cette entreprise ne recevra plus de factures, de notes de crédit, de factures d’autofacturation ni de notes de crédit d’autofacturation Peppol dans Let’s Peppol. L’envoi reste activé. Appliquer ce changement maintenant ?",
+      "activate-sending-and-receiving": "Activer l’envoi et la réception de documents Peppol, y compris les factures et notes de crédit d’autofacturation ? Si la réception ne peut pas être activée, l’envoi peut tout de même l’être.",
+      "receiving-disable": "Désactiver l’inscription de cette entreprise à la réception Peppol ? L’envoi reste activé. Les documents déjà acceptés peuvent encore apparaître dans la boîte de réception.",
       "receiving-disable-title": "Arrêter la réception de documents Peppol",
       "receiving-enable": "Cette entreprise recevra les factures, notes de crédit, factures d’autofacturation et notes de crédit d’autofacturation Peppol dans Let’s Peppol. Désinscrivez d’abord la réception auprès de tout autre prestataire Peppol. Appliquer ce changement maintenant ?",
       "receiving-enable-title": "Autoriser la réception de documents Peppol",
-      "sending-disable": "Cette entreprise cessera d’envoyer et de recevoir des factures et notes de crédit Peppol, y compris les documents d’autofacturation, via Let’s Peppol. Appliquer ce changement maintenant ?",
-      "sending-enable": "Inscrire cette entreprise pour envoyer des factures et notes de crédit Peppol via Let’s Peppol ? La réception sera également activée si son adresse Peppol est disponible. Ce changement s’applique immédiatement.",
-      "sending-receiving-enable": "Inscrire cette entreprise pour envoyer et recevoir des factures et notes de crédit Peppol via Scrada ? L’envoi et la réception sont activés ensemble. Ce changement s’applique immédiatement."
+      "sending-disable": "Désactiver l’envoi Peppol pour cette entreprise et retirer toute inscription à la réception gérée par Let’s Peppol ? Les documents déjà acceptés peuvent encore apparaître dans la boîte de réception.",
+      "sending-enable": "Inscrire cette entreprise pour envoyer des documents Peppol ? La réception reste désactivée. Cette modification s’applique immédiatement.",
+      "sending-receiving-enable": "Inscrire cette entreprise pour envoyer et recevoir des documents Peppol ? Ce point d’accès active l’envoi et la réception ensemble. Cette modification s’applique immédiatement."
     },
     "download-contract": "Télécharger le contrat",
     "email-notification-cc-list-incoming": "Documents entrants : liste CC des notifications par e-mail",
@@ -44,8 +45,9 @@
       "self-billed-credit-notes": "Notes de crédit d’autofacturation",
       "self-billed-invoices": "Factures d’autofacturation"
     },
-    "receiving-provider": "Cette entreprise reçoit déjà des documents Peppol via {{provider}} (SMP). Désinscrivez la réception auprès de ce prestataire, puis actualisez pour activer la réception ici.",
+    "receiving-provider": "Cette entreprise a déjà une inscription pour la réception ({{provider}}). Demandez à l’opérateur qui la gère de la vérifier ou de la supprimer, puis actualisez.",
     "receiving-refresh": "Actualiser",
+    "receiving-setup-required": "Demandez à l’opérateur de votre point d’accès de configurer la réception pour cet identifiant Peppol, puis actualisez.",
     "registration-failed": {
       "contact-provider": "Votre identifiant Peppol est actuellement enregistré auprès de {{provider}}. Veuillez les contacter pour le désinscrire, puis connectez-vous et réessayez l’activation.",
       "contact-us": "L'inscription n'a pas été finalisée. Veuillez contacter le support à l’adresse support@letspeppol.org pour la suite.",

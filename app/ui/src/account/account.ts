@@ -55,13 +55,13 @@ export class Account {
     }
 
     private confirmSending(enabled: boolean) {
-        if (!this.canEditPeppolSettings || this.accountSaving || enabled === this.sendingAllowed) return;
+        if (!this.canChangeSending || enabled === this.sendingAllowed) return;
         const company = this.company;
+        const enableMessage = this.combinedRegistration ? 'account.confirm.sending-receiving-enable' : 'account.confirm.sending-enable';
         this.confirmationModalContext.showConfirmationModal(
-            this.i18n.tr(this.isScrada ? (enabled ? 'account.send-and-receive-peppol-documents' : 'account.stop-sending-and-receiving')
+            this.i18n.tr(this.combinedRegistration ? (enabled ? 'account.send-and-receive-peppol-documents' : 'account.stop-sending-and-receiving')
                 : enabled ? 'account.allow-sending' : 'account.remove-sending'),
-            this.i18n.tr(enabled ? (this.isScrada ? 'account.confirm.sending-receiving-enable' : 'account.confirm.sending-enable')
-                : 'account.confirm.sending-disable'),
+            this.i18n.tr(enabled ? enableMessage : 'account.confirm.sending-disable'),
             () => {
                 if (company !== this.company || enabled === this.sendingAllowed) return;
                 return this.applyPeppolChange(() => enabled ? this.registerOnPeppol() : this.unregisterFromPeppol());
@@ -75,26 +75,24 @@ export class Account {
         return this.ownershipService.getCurrentOwnershipType() === 'ADMIN';
     }
 
-    get supportsPeppolSettings(): boolean {
-        return this.effectiveAccessPoint === 'RECOMMAND';
+    get canChangeSending(): boolean {
+        return this.canEditPeppolSettings && !this.accountSaving && (this.sendingAllowed || typeof this.peppolRegistration?.supportsSendOnly === 'boolean');
     }
 
-    private get effectiveAccessPoint(): string | undefined {
-        const registration = this.peppolRegistration;
-        return registration?.peppolActive && registration.accessPoint !== 'NONE'
-            ? registration.accessPoint : registration?.defaultAccessPoint;
+    get supportsSendOnly(): boolean {
+        return this.peppolRegistration?.supportsSendOnly === true;
     }
 
-    get isScrada(): boolean {
-        return this.effectiveAccessPoint === 'SCRADA';
+    get combinedRegistration(): boolean {
+        return this.peppolRegistration?.supportsSendOnly === false;
     }
 
     get receivingBlocked(): boolean {
-        return !!this.peppolSettings?.receivingSmpUrl;
+        return !!(this.peppolSettings?.receivingSmpUrl || this.peppolSettings?.receivingSetupRequired);
     }
 
     get canChangeReceiving(): boolean {
-        return this.supportsPeppolSettings && this.canEditPeppolSettings && !!this.peppolSettings
+        return this.supportsSendOnly && this.canEditPeppolSettings && !!this.peppolSettings
             && !this.receivingBlocked && !this.peppolSettingsLoading && !this.peppolSettingsFailed
             && !this.accessPointLoading && !this.accountSaving;
     }
@@ -115,18 +113,18 @@ export class Account {
         return ACCESS_POINTS[this.peppolRegistration.accessPoint]?.url;
     }
 
-    private async refreshPeppolRegistration() {
+    private async refreshPeppolRegistration(settings?: PeppolSettings) {
         const request = ++this.registrationRequest;
         this.accessPointLoading = true;
         this.peppolRegistration = undefined;
-        this.peppolSettings = undefined;
+        this.peppolSettings = settings;
         this.peppolSettingsFailed = false;
         try {
             const registration = await this.companyService.getPeppolRegistration();
             if (request !== this.registrationRequest) return;
             this.peppolRegistration = registration;
             this.accessPointLoading = false;
-            if (this.supportsPeppolSettings) {
+            if (this.supportsSendOnly && !settings) {
                 await this.refreshReceivingSettings();
             }
         } catch {
@@ -140,7 +138,7 @@ export class Account {
     }
 
     private async refreshReceivingSettings() {
-        if (!this.supportsPeppolSettings) return;
+        if (!this.supportsSendOnly) return;
         const request = this.registrationRequest;
         this.peppolSettingsLoading = true;
         this.peppolSettingsFailed = false;
@@ -162,9 +160,10 @@ export class Account {
         input.checked = !this.receivingBlocked && !!settings?.receiveDocuments;
         if (!this.canChangeReceiving || settings.receiveDocuments === enabled) return;
         const action = enabled ? 'enable' : 'disable';
+        const activating = enabled && !this.sendingAllowed;
         this.confirmationModalContext.showConfirmationModal(
-            this.i18n.tr(`account.confirm.receiving-${action}-title`),
-            this.i18n.tr(`account.confirm.receiving-${action}`),
+            this.i18n.tr(activating ? 'account.send-and-receive-peppol-documents' : `account.confirm.receiving-${action}-title`),
+            this.i18n.tr(activating ? 'account.confirm.activate-sending-and-receiving' : `account.confirm.receiving-${action}`),
             () => {
                 if (this.peppolSettings !== settings || !this.canChangeReceiving) return;
                 return this.applyPeppolChange(() => this.savePeppolSettings(enabled));
@@ -192,21 +191,21 @@ export class Account {
         if (!this.peppolSettings || !this.canEditPeppolSettings) return false;
         if (receiveDocuments && this.receivingBlocked) return false;
         if (this.peppolSettings.receiveDocuments === receiveDocuments) return true;
-        if (receiveDocuments && !this.sendingAllowed) {
-            if (!await this.registerOnPeppol() || !this.sendingAllowed || !this.peppolSettings || this.receivingBlocked) return false;
-            // Activation usually enables receiving already; otherwise use the normal conflict check.
-            if (this.peppolSettings.receiveDocuments) return true;
-        }
         const request = this.registrationRequest;
+        const activating = receiveDocuments && !this.sendingAllowed;
+        if (activating && !await this.registerOnPeppol(false)) return false;
+        if (request !== this.registrationRequest) return false;
         try {
             const settings = await this.companyService.updatePeppolSettings({receiveDocuments});
             if (request !== this.registrationRequest) return false;
             this.peppolSettings = {...settings};
+            if (activating) await this.refreshPeppolRegistration(this.peppolSettings);
             return true;
         } catch (error) {
             if (request !== this.registrationRequest) return false;
             // Reload the receiving flag when a provider write has an uncertain outcome.
-            await this.refreshReceivingSettings();
+            if (activating) await this.refreshPeppolRegistration();
+            else await this.refreshReceivingSettings();
             const key = error instanceof Response && error.status === 409
                 ? 'alert.account.receiving-conflict' : 'alert.account.peppol-settings-failed';
             this.ea.publish('alert', {alertType: AlertType.Danger, text: this.i18n.tr(key)});
@@ -281,7 +280,7 @@ export class Account {
         this.company = JSON.parse(JSON.stringify(company));
         this.initialVatDisplayMode = this.vatDisplay.mode;
 
-        void this.refreshPeppolRegistration();
+        await this.refreshPeppolRegistration();
     }
 
     async saveAccount() {
@@ -311,13 +310,13 @@ export class Account {
         this.confirmSending(true);
     }
 
-    private async registerOnPeppol(): Promise<boolean> {
+    private async registerOnPeppol(refreshAfterRegistration = true): Promise<boolean> {
         try {
-            this.setPeppolActive(await this.registrationService.registerCompany());
+            this.setPeppolActive(await this.registrationService.registerCompany(this.supportsSendOnly));
             if (!this.company.peppolActive) throw new Error('Sending was not activated');
             this.warningKey = undefined;
             this.alreadyRegisteredProvider = '';
-            await this.refreshPeppolRegistration();
+            if (refreshAfterRegistration) await this.refreshPeppolRegistration();
             return true;
         } catch (error: unknown) {
             if (!(error instanceof Response)) {

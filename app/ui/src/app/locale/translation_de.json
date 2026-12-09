@@ -16,13 +16,14 @@
     "company-info": "Unternehmensinformationen",
     "company-legal-name": "Rechtlicher Unternehmensname",
     "confirm": {
-      "receiving-disable": "Dieses Unternehmen empfängt keine Peppol-Rechnungen, Gutschriften, Self-Billing-Rechnungen oder Self-Billing-Gutschriften mehr in Let’s Peppol. Senden bleibt aktiviert. Diese Änderung jetzt anwenden?",
+      "activate-sending-and-receiving": "Versand und Empfang von Peppol-Dokumenten aktivieren, einschließlich Self-Billing-Rechnungen und -Gutschriften? Falls der Empfang nicht aktiviert werden kann, ist der Versand möglicherweise trotzdem aktiv.",
+      "receiving-disable": "Die Peppol-Empfangsregistrierung dieses Unternehmens deaktivieren? Der Versand bleibt aktiv. Bereits angenommene Dokumente können noch im Posteingang erscheinen.",
       "receiving-disable-title": "Keine Peppol-Dokumente mehr empfangen",
       "receiving-enable": "Dieses Unternehmen empfängt Peppol-Rechnungen, Gutschriften, Self-Billing-Rechnungen und Self-Billing-Gutschriften in Let’s Peppol. Melden Sie den Empfang zuerst bei einem anderen Peppol-Anbieter ab. Diese Änderung jetzt anwenden?",
       "receiving-enable-title": "Empfang von Peppol-Dokumenten erlauben",
-      "sending-disable": "Dieses Unternehmen sendet und empfängt keine Peppol-Rechnungen und Gutschriften, einschließlich Self-Billing-Dokumenten, mehr über Let’s Peppol. Diese Änderung jetzt anwenden?",
-      "sending-enable": "Dieses Unternehmen zum Senden von Peppol-Rechnungen und Gutschriften über Let’s Peppol registrieren? Der Empfang wird ebenfalls aktiviert, wenn seine Peppol-Adresse verfügbar ist. Diese Änderung wird sofort angewendet.",
-      "sending-receiving-enable": "Dieses Unternehmen zum Senden und Empfangen von Peppol-Rechnungen und Gutschriften über Scrada registrieren? Senden und Empfangen werden gemeinsam aktiviert. Diese Änderung wird sofort angewendet."
+      "sending-disable": "Den Peppol-Versand dieses Unternehmens deaktivieren und eine etwaige von Let’s Peppol verwaltete Empfangsregistrierung zurückziehen? Bereits angenommene Dokumente können noch im Posteingang erscheinen.",
+      "sending-enable": "Dieses Unternehmen für den Versand von Peppol-Dokumenten registrieren? Der Empfang bleibt deaktiviert. Die Änderung gilt sofort.",
+      "sending-receiving-enable": "Dieses Unternehmen für Versand und Empfang von Peppol-Dokumenten registrieren? Dieser Access Point aktiviert beides gemeinsam. Die Änderung gilt sofort."
     },
     "download-contract": "Vertrag herunterladen",
     "email-notification-cc-list-incoming": "Eingehende Dokumente: E-Mail-CC-Liste",
@@ -44,8 +45,9 @@
       "self-billed-credit-notes": "Self-Billing-Gutschriften",
       "self-billed-invoices": "Self-Billing-Rechnungen"
     },
-    "receiving-provider": "Dieses Unternehmen empfängt bereits Peppol-Dokumente über {{provider}} (SMP). Melden Sie den Empfang bei diesem Anbieter ab und aktualisieren Sie anschließend, um den Empfang hier zu aktivieren.",
+    "receiving-provider": "Für dieses Unternehmen besteht bereits eine Empfangsregistrierung ({{provider}}). Bitten Sie den zuständigen Betreiber, sie zu prüfen oder zu entfernen, und aktualisieren Sie dann die Anzeige.",
     "receiving-refresh": "Aktualisieren",
+    "receiving-setup-required": "Bitten Sie Ihren Access-Point-Betreiber, den Empfang für diese Peppol-ID einzurichten, und aktualisieren Sie dann die Anzeige.",
     "registration-failed": {
       "contact-provider": "Ihre Peppol-ID ist derzeit bei {{provider}} registriert. Bitte kontaktieren Sie den Anbieter, um sie dort abzumelden, und melden Sie sich anschließend an und versuchen Sie die Aktivierung erneut.",
       "contact-us": "Die Registrierung wurde nicht abgeschlossen. Bitte wenden Sie sich an den Support unter support@letspeppol.org für die nächsten Schritte.",

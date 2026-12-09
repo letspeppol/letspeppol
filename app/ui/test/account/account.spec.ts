@@ -45,8 +45,8 @@ interface AccountHarness {
     changeReceiving: (event: Event) => void;
     changeSending: (event: Event) => void;
     sendingAllowed: boolean;
-    supportsPeppolSettings: boolean;
-    isScrada: boolean;
+    supportsSendOnly: boolean;
+    combinedRegistration: boolean;
     cancelChanges: () => void;
     register: () => void;
     confirmationModalContext: {showConfirmationModal: ReturnType<typeof vi.fn>};
@@ -63,7 +63,7 @@ function createAccountHarness(): AccountHarness {
     account.companyService = {
         myCompany: {peppolActive: false},
         getPeppolRegistration: vi.fn().mockResolvedValue({
-            peppolId: '0208:0123456789', peppolActive: true, accessPoint: 'RECOMMAND',
+            peppolId: '0208:0123456789', peppolActive: true, accessPoint: 'RECOMMAND', supportsSendOnly: true,
         }),
         getPeppolSettings: vi.fn().mockResolvedValue({receiveDocuments: false}),
         getReceivingAvailability: vi.fn().mockResolvedValue({receiveDocuments: false}),
@@ -255,9 +255,9 @@ describe('Account Peppol status changes', () => {
         expect(account.peppolSettingsFailed).toBe(true);
     });
 
-    it('does not load Recommand settings for another provider', async () => {
+    it('does not load separate receiving settings for a combined provider', async () => {
         const account = createAccountHarness();
-        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: true, accessPoint: 'SCRADA'});
+        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: true, accessPoint: 'E_INVOICE', supportsSendOnly: false});
 
         await account.refreshPeppolRegistration();
 
@@ -329,28 +329,28 @@ describe('Account Peppol status changes', () => {
 });
 
 describe('Peppol settings confirmations and saving', () => {
-    it.each(['RECOMMAND', 'SCRADA'])('uses default %s for an unconnected company', async defaultAccessPoint => {
+    it.each([true, false])('renders activation controls based on supportsSendOnly=%s, not provider name', async supportsSendOnly => {
         const account = createAccountHarness();
         account.companyService.getPeppolRegistration.mockResolvedValue({
-            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint,
+            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'NEW_PROVIDER', supportsSendOnly,
         });
 
         await account.refreshPeppolRegistration();
 
         expect(account.accessPointName).toBe('account.access-point-none');
         expect(account.sendingAllowed).toBe(false);
-        expect(account.isScrada).toBe(defaultAccessPoint === 'SCRADA');
-        expect(account.supportsPeppolSettings).toBe(defaultAccessPoint === 'RECOMMAND');
-        expect(account.canChangeReceiving).toBe(defaultAccessPoint === 'RECOMMAND');
+        expect(account.combinedRegistration).toBe(!supportsSendOnly);
+        expect(account.supportsSendOnly).toBe(supportsSendOnly);
+        expect(account.canChangeReceiving).toBe(supportsSendOnly);
         expect(account.companyService.getPeppolSettings).not.toHaveBeenCalled();
 
         const fixture = await mountPeppolCard(account);
         const checkboxes = [...fixture.getBy('.card').querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-        expect(checkboxes.map(input => input.parentElement.textContent.trim())).toEqual(defaultAccessPoint === 'SCRADA'
+        expect(checkboxes.map(input => input.parentElement.textContent.trim())).toEqual(!supportsSendOnly
             ? ['Send and receive Peppol documents'] : ['Send Peppol documents', 'Receive Peppol documents']);
         expect(checkboxes.every(input => !input.checked)).toBe(true);
         expect(checkboxes[0].disabled).toBe(false);
-        if (defaultAccessPoint === 'RECOMMAND') {
+        if (supportsSendOnly) {
             expect(checkboxes[1].disabled).toBe(false);
             expect(account.companyService.getReceivingAvailability).toHaveBeenCalledOnce();
         } else {
@@ -360,15 +360,15 @@ describe('Peppol settings confirmations and saving', () => {
         account.changeSending({target: {checked: true}} as unknown as Event);
 
         expect(account.confirmationModalContext.showConfirmationModal).toHaveBeenCalledWith(
-            defaultAccessPoint === 'SCRADA' ? 'account.send-and-receive-peppol-documents' : 'account.allow-sending',
-            defaultAccessPoint === 'SCRADA' ? 'account.confirm.sending-receiving-enable' : 'account.confirm.sending-enable',
+            supportsSendOnly ? 'account.allow-sending' : 'account.send-and-receive-peppol-documents',
+            supportsSendOnly ? 'account.confirm.sending-enable' : 'account.confirm.sending-receiving-enable',
             expect.any(Function), undefined, 'warning');
     });
 
     it('shows the receiving SMP before activation and unlocks receiving after refresh releases it', async () => {
         const account = createAccountHarness();
         account.companyService.getPeppolRegistration.mockResolvedValue({
-            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'RECOMMAND',
+            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'RECOMMAND', supportsSendOnly: true,
         });
         account.companyService.getReceivingAvailability.mockResolvedValueOnce({
             receiveDocuments: false, receivingSmpUrl: 'https://other-smp.example',
@@ -396,7 +396,7 @@ describe('Peppol settings confirmations and saving', () => {
     it('keeps receiving disabled when the initial SMP lookup fails', async () => {
         const account = createAccountHarness();
         account.companyService.getPeppolRegistration.mockResolvedValue({
-            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'RECOMMAND',
+            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'SCRADA', supportsSendOnly: true,
         });
         account.companyService.getReceivingAvailability.mockRejectedValue(new Error('Lookup unavailable'));
 
@@ -407,42 +407,62 @@ describe('Peppol settings confirmations and saving', () => {
         expect(account.registrationService.registerCompany).not.toHaveBeenCalled();
     });
 
-    it('allows selecting receiving before sending and activates through the existing registration flow', async () => {
+    it('activates sending, attempts receiving before refreshing, and retries receiving without reactivating', async () => {
         const account = createAccountHarness();
         account.companyService.getPeppolRegistration.mockResolvedValueOnce({
-            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'RECOMMAND',
-        });
-        await account.refreshPeppolRegistration();
+            peppolActive: false, accessPoint: 'NONE', supportsSendOnly: true,
+        }).mockResolvedValue({peppolActive: true, accessPoint: 'PHOSS', supportsSendOnly: true});
         account.registrationService.registerCompany.mockResolvedValue(true);
-        account.companyService.getPeppolSettings.mockResolvedValue({receiveDocuments: true});
+        account.companyService.updatePeppolSettings.mockRejectedValueOnce(new Response('', {status: 409}))
+            .mockResolvedValue({receiveDocuments: true});
+        await account.refreshPeppolRegistration();
+        const fixture = await mountPeppolCard(account);
+        expect(fixture.getBy('#peppol-received-document-types').textContent).toContain('Self-billing invoices');
+        expect(fixture.getBy('#peppol-received-document-types').textContent).toContain('Self-billing credit notes');
 
         account.changeReceiving({target: {checked: true}} as unknown as Event);
-        expect(account.registrationService.registerCompany).not.toHaveBeenCalled();
+        expect(account.confirmationModalContext.showConfirmationModal).toHaveBeenCalledWith(
+            'account.send-and-receive-peppol-documents', 'account.confirm.activate-sending-and-receiving',
+            expect.any(Function), undefined, 'warning');
         await account.confirmationModalContext.showConfirmationModal.mock.calls[0][2]();
+        expect(account.registrationService.registerCompany).toHaveBeenCalledWith(true);
+        const receivingWrite = account.companyService.updatePeppolSettings.mock.invocationCallOrder[0];
+        expect(receivingWrite).toBeGreaterThan(account.registrationService.registerCompany.mock.invocationCallOrder[0]);
+        expect(receivingWrite).toBeLessThan(account.companyService.getPeppolRegistration.mock.invocationCallOrder[1]);
+        expect(receivingWrite).toBeLessThan(account.companyService.getPeppolSettings.mock.invocationCallOrder[0]);
+        expect(account.sendingAllowed).toBe(true);
+        expect(account.peppolSettings.receiveDocuments).toBe(false);
+        expect(account.ea.publish).toHaveBeenCalledWith('alert', expect.objectContaining({text: 'alert.account.receiving-conflict'}));
+        expect(account.ea.publish).not.toHaveBeenCalledWith('alert', expect.objectContaining({text: 'alert.account.peppol-settings-updated'}));
+        expect(account.ea.publish).toHaveBeenCalledWith('hideOverlay');
+        expect(account.accountSaving).toBe(false);
 
+        account.changeReceiving({target: {checked: true}} as unknown as Event);
+        await account.confirmationModalContext.showConfirmationModal.mock.calls[1][2]();
         expect(account.registrationService.registerCompany).toHaveBeenCalledOnce();
+        expect(account.registrationService.unregisterCompany).not.toHaveBeenCalled();
+        expect(account.companyService.updatePeppolSettings.mock.calls).toEqual([[{receiveDocuments: true}], [{receiveDocuments: true}]]);
         expect(account.peppolSettings.receiveDocuments).toBe(true);
-        expect(account.companyService.updatePeppolSettings).not.toHaveBeenCalled();
     });
 
-    it.each(['RECOMMAND', 'SCRADA'])('uses current %s while connected even when the default differs', async accessPoint => {
+    it('shows when receiving needs operator setup without disabling send-only activation', async () => {
         const account = createAccountHarness();
         account.companyService.getPeppolRegistration.mockResolvedValue({
-            peppolActive: true, accessPoint,
-            defaultAccessPoint: accessPoint === 'SCRADA' ? 'RECOMMAND' : 'SCRADA',
+            peppolActive: false, accessPoint: 'NONE', defaultAccessPoint: 'PHOSS', supportsSendOnly: true,
         });
-
+        account.companyService.getReceivingAvailability.mockResolvedValue({receiveDocuments: false, receivingSetupRequired: true});
         await account.refreshPeppolRegistration();
-
-        expect(account.isScrada).toBe(accessPoint === 'SCRADA');
-        expect(account.supportsPeppolSettings).toBe(accessPoint === 'RECOMMAND');
-        expect(account.canChangeReceiving).toBe(accessPoint === 'RECOMMAND');
+        const fixture = await mountPeppolCard(account);
+        const [send, receive] = fixture.getBy('.card').querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+        expect(send.disabled).toBe(false);
+        expect(receive.disabled).toBe(true);
+        expect(fixture.getBy('#peppol-receiving-provider').textContent).toContain('access point operator');
     });
 
-    it('turns off the entire Scrada registration through the combined checkbox', async () => {
+    it('turns off the entire registration through the combined checkbox', async () => {
         const account = createAccountHarness();
         account.company.peppolActive = true;
-        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: true, accessPoint: 'SCRADA'});
+        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: true, accessPoint: 'E_INVOICE', supportsSendOnly: false});
         await account.refreshPeppolRegistration();
         account.registrationService.unregisterCompany.mockResolvedValue(false);
         account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: false, accessPoint: 'NONE'});
@@ -500,6 +520,8 @@ describe('Peppol settings confirmations and saving', () => {
     it('applies onboarding activation immediately after confirmation', async () => {
         const account = createAccountHarness();
         account.registrationService.registerCompany.mockResolvedValue(true);
+        account.companyService.getPeppolRegistration.mockResolvedValueOnce({peppolActive: false, accessPoint: 'NONE', supportsSendOnly: true});
+        await account.refreshPeppolRegistration();
 
         account.register();
 
@@ -519,11 +541,11 @@ describe('Peppol settings confirmations and saving', () => {
         const account = createAccountHarness();
         account.company.peppolActive = !enabled;
         account.companyService.myCompany.peppolActive = !enabled;
-        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: !enabled, accessPoint: enabled ? 'NONE' : 'RECOMMAND'});
+        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: !enabled, accessPoint: enabled ? 'NONE' : 'RECOMMAND', supportsSendOnly: true});
         await account.refreshPeppolRegistration();
         account.registrationService.registerCompany.mockResolvedValue(true);
         account.registrationService.unregisterCompany.mockResolvedValue(false);
-        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: enabled, accessPoint: enabled ? 'RECOMMAND' : 'NONE'});
+        account.companyService.getPeppolRegistration.mockResolvedValue({peppolActive: enabled, accessPoint: enabled ? 'RECOMMAND' : 'NONE', supportsSendOnly: enabled});
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.checked = enabled;
@@ -541,6 +563,7 @@ describe('Peppol settings confirmations and saving', () => {
         await account.confirmationModalContext.showConfirmationModal.mock.calls[0][2]();
 
         expect(enabled ? account.registrationService.registerCompany : account.registrationService.unregisterCompany).toHaveBeenCalledOnce();
+        if (enabled) expect(account.registrationService.registerCompany).toHaveBeenCalledWith(true);
         expect(account.sendingAllowed).toBe(enabled);
         expect(account.companyService.updateCompany).not.toHaveBeenCalled();
         expect(account.companyService.updatePeppolSettings).not.toHaveBeenCalled();
@@ -549,21 +572,6 @@ describe('Peppol settings confirmations and saving', () => {
         expect(account.sendingAllowed).toBe(enabled);
         await account.saveAccount();
         expect(enabled ? account.registrationService.registerCompany : account.registrationService.unregisterCompany).toHaveBeenCalledOnce();
-    });
-
-    it('keeps the saved receiving state and reports a conflict if confirmation fails', async () => {
-        const account = createAccountHarness();
-        await account.refreshPeppolRegistration();
-        account.companyService.updatePeppolSettings.mockRejectedValue(new Response('', {status: 409}));
-        account.changeReceiving({target: {checked: true}} as unknown as Event);
-
-        await account.confirmationModalContext.showConfirmationModal.mock.calls[0][2]();
-
-        expect(account.peppolSettings.receiveDocuments).toBe(false);
-        expect(account.ea.publish).toHaveBeenCalledWith('alert', expect.objectContaining({text: 'alert.account.receiving-conflict'}));
-        expect(account.ea.publish).not.toHaveBeenCalledWith('alert', expect.objectContaining({text: 'alert.account.peppol-settings-updated'}));
-        expect(account.ea.publish).toHaveBeenCalledWith('hideOverlay');
-        expect(account.accountSaving).toBe(false);
     });
 
     it('keeps sending active and reports an error if removal fails', async () => {
@@ -604,6 +612,8 @@ describe('Peppol settings confirmations and saving', () => {
 
     it('does not apply a confirmation for a company that is no longer displayed', async () => {
         const account = createAccountHarness();
+        account.companyService.getPeppolRegistration.mockResolvedValueOnce({peppolActive: false, accessPoint: 'NONE', supportsSendOnly: true});
+        await account.refreshPeppolRegistration();
         account.register();
         account.company = {peppolActive: false};
 

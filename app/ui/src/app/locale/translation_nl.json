@@ -16,13 +16,14 @@
     "company-info": "Bedrijfsinfo",
     "company-legal-name": "Wettelijke bedrijfsnaam",
     "confirm": {
-      "receiving-disable": "Dit bedrijf ontvangt geen Peppol-facturen, creditnota’s, selfbillingfacturen en selfbillingcreditnota’s meer in Let’s Peppol. Verzenden blijft ingeschakeld. Deze wijziging nu toepassen?",
+      "activate-sending-and-receiving": "Verzenden en ontvangen van Peppol-documenten inschakelen, inclusief selfbillingfacturen en -creditnota’s? Als ontvangen niet kan worden ingeschakeld, kan verzenden wel actief zijn.",
+      "receiving-disable": "De Peppol-registratie voor ontvangst van dit bedrijf uitschakelen? Verzenden blijft ingeschakeld. Documenten die al zijn aanvaard, kunnen nog in de inbox verschijnen.",
       "receiving-disable-title": "Geen Peppol-documenten meer ontvangen",
       "receiving-enable": "Dit bedrijf ontvangt Peppol-facturen, creditnota’s, selfbillingfacturen en selfbillingcreditnota’s in Let’s Peppol. Meld de ontvangst eerst af bij een eventuele andere Peppol-provider. Deze wijziging nu toepassen?",
       "receiving-enable-title": "Peppol-documenten ontvangen toestaan",
-      "sending-disable": "Dit bedrijf stopt met het verzenden en ontvangen van Peppol-facturen en creditnota’s, inclusief selfbillingdocumenten, via Let’s Peppol. Deze wijziging nu toepassen?",
-      "sending-enable": "Dit bedrijf registreren om Peppol-facturen en creditnota’s te verzenden via Let’s Peppol? Ontvangst wordt ook ingeschakeld als het Peppol-adres beschikbaar is. Deze wijziging wordt onmiddellijk toegepast.",
-      "sending-receiving-enable": "Dit bedrijf registreren om Peppol-facturen en creditnota’s te verzenden en ontvangen via Scrada? Verzenden en ontvangen worden samen ingeschakeld. Deze wijziging wordt onmiddellijk toegepast."
+      "sending-disable": "Peppol-verzending voor dit bedrijf uitschakelen en de eventuele door Let’s Peppol beheerde registratie voor ontvangst intrekken? Documenten die al zijn aanvaard, kunnen nog in de inbox verschijnen.",
+      "sending-enable": "Dit bedrijf registreren om Peppol-documenten te verzenden? Ontvangen blijft uitgeschakeld. Deze wijziging geldt onmiddellijk.",
+      "sending-receiving-enable": "Dit bedrijf registreren om Peppol-documenten te verzenden en ontvangen? Dit access point schakelt beide tegelijk in. Deze wijziging geldt onmiddellijk."
     },
     "download-contract": "Contract downloaden",
     "email-notification-cc-list-incoming": "Inkomende documenten: e-mail CC-lijst",
@@ -44,8 +45,9 @@
       "self-billed-credit-notes": "Self-billing creditnota’s",
       "self-billed-invoices": "Self-billing facturen"
     },
-    "receiving-provider": "Dit bedrijf ontvangt al Peppol-documenten via {{provider}} (SMP). Meld de ontvangst af bij die provider en vernieuw daarna om hier ontvangst in te schakelen.",
+    "receiving-provider": "Dit bedrijf heeft al een registratie om te ontvangen ({{provider}}). Vraag de verantwoordelijke beheerder om de registratie te controleren of te verwijderen en vernieuw daarna.",
     "receiving-refresh": "Vernieuwen",
+    "receiving-setup-required": "Vraag de beheerder van je access point om ontvangen in te stellen voor deze Peppol-ID en vernieuw daarna.",
     "registration-failed": {
       "contact-provider": "Uw Peppol-ID is momenteel geregistreerd bij {{provider}}. Neem contact met hen op om het uit te schrijven, log daarna in en probeer opnieuw te activeren.",
       "contact-us": "De registratie is niet afgerond. Neem contact op met support via support@letspeppol.org voor de volgende stappen.",

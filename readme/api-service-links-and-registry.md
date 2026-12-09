@@ -42,7 +42,9 @@ sequenceDiagram
 Registry route coverage: `/proxy/sapi/registry/allow` and `/proxy/sapi/registry/reject` are the two
 app-link decisions represented by "apply registry operation".
 
-`/proxy/sapi/registry/registration-status` returns `supportsSendOnly` for the company's current provider, or the default before registration. `/proxy/sapi/registry/settings` reads or updates the active provider's receiving settings. `/proxy/sapi/registry/receiving-availability` asks the default provider whether receiving can be enabled.
+`/proxy/sapi/registry/registration-status` returns `supportsSendOnly` for the company's current provider, or the default before registration. Account uses that flag, not the provider name, to choose which controls to show.
+
+For separate Send and Receive controls, Account sends `sendOnly=true` to KYC when activating. If Receive was selected, Account enables sending first, then requests receiving through `/proxy/sapi/registry/settings`. A receiving failure leaves sending enabled. Before activation, `/proxy/sapi/registry/receiving-availability` asks the default provider whether receiving can be enabled.
 
 [Scrada](https://www.scrada.be/peppol/) only needs a network registration for receiving. Send-only activation does not publish an SMP entry. Turning on receiving publishes invoices and credit notes, both ordinary and self-billed; turning it off withdraws that registration without disabling sending.
 
