@@ -22,6 +22,7 @@
    15. Auth Forms
    16. Inline Form Error
    17. Animations & Dark Theme Adjustments for Components
+   18. Narrow Screens (phones)
    ============================================================================ */
 
 /* NOTE: Formatting pass for readability: each declaration on its own line. */
@@ -258,6 +259,20 @@ input[type=checkbox] {
     gap: var(--space-06);
     font-weight: 700;
     font-size: var(--space-105);
+    padding: var(--space-09) var(--space-12);
+}
+
+.header-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+.header-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--space-06);
     padding: var(--space-09) var(--space-12);
 }
 
@@ -1133,6 +1148,7 @@ main.container .data-table tbody td {
 .modal-card {
     position: relative;
     width: min(var(--modal-max-w), calc(100% - var(--space-2rem)));
+    max-width: calc(100vw - var(--space-1));
     max-height: calc(100vh - var(--space-2rem));
     display: flex;
     flex-direction: column;
@@ -1153,6 +1169,12 @@ main.container .data-table tbody td {
 .modal-header > * {
     margin-top: unset;
     margin-bottom: unset;
+}
+
+.modal-columns {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: auto auto;
 }
 
 .modal-body {
@@ -1732,5 +1754,109 @@ table, tr, td {
 
     to {
         transform: translateX(250%);
+    }
+}
+
+/* ============================================================================
+   18. Narrow Screens (phones)
+   ============================================================================ */
+@media (width <= 768px) {
+    /* Header: brand and tools on the first row, tabs as a horizontally scrolling strip below */
+    .header-bar {
+        flex-wrap: wrap;
+        margin-bottom: 0;
+    }
+
+    .brand {
+        padding: var(--space-06) var(--space-075);
+    }
+
+    .header-tools {
+        padding: var(--space-04) var(--space-075);
+    }
+
+    .header-tools .btn {
+        white-space: nowrap;
+    }
+
+    .tabs-row {
+        order: 3;
+        width: 100%;
+    }
+
+    .tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding: 0 var(--space-05) var(--space-05);
+    }
+
+    .tab {
+        flex: none;
+        white-space: nowrap;
+    }
+
+    /* Content */
+    .container {
+        margin: var(--space-1) auto;
+        padding: 0 var(--space-075) var(--space-8rem);
+    }
+
+    .invoices-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mailbox {
+        position: static;
+        padding: var(--space-04);
+    }
+
+    .mailbox-title {
+        display: none;
+    }
+
+    .mailbox nav {
+        grid-auto-flow: column;
+        overflow-x: auto;
+        margin-top: 0;
+    }
+
+    .section-header {
+        flex-wrap: wrap;
+    }
+
+    .filters > * {
+        flex: 1 1 140px;
+    }
+
+    .search input {
+        width: 100%;
+    }
+
+    /* Forms and invoice editor */
+    .grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .grid-col-73 {
+        grid-template-columns: 1fr;
+    }
+
+    .composer-head {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .composer-info,
+    .total-display {
+        min-width: 0;
+    }
+
+    .modal-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .composer-info b,
+    .composer-info strong {
+        overflow-wrap: anywhere;
     }
 }
