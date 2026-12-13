@@ -5,8 +5,9 @@ This folder spins up the observability toolchain (MinIO, Mimir, Loki, Grafana, A
 ## Prerequisites
 
 - Docker / Docker Compose v2
-- Start this stack before the application stacks so it can create the shared `observability` network
-- The blue and green application services join that network with deployment-specific aliases
+- Start Traefik to create `web`, and make sure the shared internal `observability` network exists (see [Docker deployment](../README.md)). Monitoring uses it but does not manage it.
+- Keep the upstream `minio/minio:latest` image available locally. Both MinIO and bucket setup use it without pulling from Docker Hub. On a fresh host, load it from a trusted image archive and verify that it includes the client: `docker run --rm --pull=never --network none --entrypoint /usr/bin/mc minio/minio:latest --version`.
+- The blue and green application services join the observability network with deployment-specific aliases
 - `kyc` exposes `/actuator/prometheus` on port `8084`
 
 ## Quick start
