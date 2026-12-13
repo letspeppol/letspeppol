@@ -15,6 +15,7 @@ import org.letspeppol.proxy.exception.UblException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -53,6 +54,13 @@ public class UblDocumentReceiverService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public boolean hasReceived(AccessPoint accessPoint, String accessPointId, String receiverPeppolId) {
+        return ublDocumentRepository.existsByAccessPointAndAccessPointIdAndOwnerPeppolIdAndDirection(
+                accessPoint, accessPointId, receiverPeppolId, DocumentDirection.INCOMING);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void createAsReceived(String senderPeppolId, String receiverPeppolId, String ubl, AccessPoint accessPoint, String accessPointId, Runnable afterCommit) {
         DocumentType documentType;
         try {
@@ -62,9 +70,12 @@ public class UblDocumentReceiverService {
             throw new UblException("Could not classify received UBL: " + e.getMessage());
         }
         String hash = HashUtil.sha256(ubl);
-        if (ublDocumentRepository.findByAccessPointIdAndOwnerPeppolId(accessPointId, receiverPeppolId).isPresent() || ublDocumentRepository.findByHashAndOwnerPeppolId(hash, receiverPeppolId).isPresent()) {
-            log.error("Receiving duplicate document {} from Access Point {}", accessPointId, accessPoint);
-            afterCommit.run(); //TODO : does this make sense as AP needs to be informed we have successfully received the document ?
+        if (hasReceived(accessPoint, accessPointId, receiverPeppolId)
+                || ublDocumentRepository.existsByHashAndOwnerPeppolIdAndDirection(hash, receiverPeppolId, DocumentDirection.INCOMING)) {
+            log.debug("Receiving duplicate document {} from Access Point {}", accessPointId, accessPoint);
+            if (afterCommit != null) {
+                afterCommit.run(); // A document that is already stored can be acknowledged again.
+            }
             throw new DuplicateRequestException("UblDocument " + accessPointId + " is already received");
         }
 
@@ -87,22 +98,25 @@ public class UblDocumentReceiverService {
                 null
         );
         ublDocument = ublDocumentRepository.save(ublDocument); //This is needed as it is a new
-        try {
-            backupService.backupFile(ublDocument);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-        log.info("Successful received document {} from Peppol Access Point {} | balance = {} ", ublDocument.getId(), accessPoint, balanceService.decrement());
-        if (afterCommit != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+        backupService.backupReceivedFile(ublDocument);
+        UUID documentId = ublDocument.getId();
+        Runnable onCommit = () -> {
+            log.info("Successfully received document {} from Peppol Access Point {} | balance = {}",
+                    documentId, accessPoint, balanceService.decrement());
+            if (afterCommit != null) {
+                afterCommit.run();
+                documentReceivedCounter.increment();
+            }
+        };
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
                 public void afterCommit() {
-                    afterCommit.run();
-                    documentReceivedCounter.increment();
+                    onCommit.run();
                 }
             });
-        } else if (afterCommit != null) {
-            // Fallback if someone calls this without a TX (shouldn’t happen here)
-            afterCommit.run();
+        } else {
+            onCommit.run();
         }
     }
 

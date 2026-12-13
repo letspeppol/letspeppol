@@ -1,5 +1,6 @@
 package org.letspeppol.proxy.repository;
 
+import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.UblDocument;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
@@ -18,6 +19,8 @@ import java.util.UUID;
 public interface UblDocumentRepository extends JpaRepository<UblDocument, UUID> {
     Optional<UblDocument> findByHashAndOwnerPeppolId(String hash, String ownerPeppolId);
 
+    boolean existsByHashAndOwnerPeppolIdAndDirection(String hash, String ownerPeppolId, DocumentDirection direction);
+
     Optional<UblDocument> findByIdAndOwnerPeppolId(UUID id, String ownerPeppolId);
 
     List<UblDocument> findByIdInAndOwnerPeppolId(Collection<UUID> ids, String ownerPeppolId);
@@ -26,7 +29,8 @@ public interface UblDocumentRepository extends JpaRepository<UblDocument, UUID> 
 
     List<UblDocument> findAllByDirectionAndProcessedOnIsNullAndAccessPointIsNotNull(DocumentDirection documentDirection, Pageable updatedOn);
 
-    Optional<UblDocument> findByAccessPointIdAndOwnerPeppolId(String accessPointId, String ownerPeppolId);
+    boolean existsByAccessPointAndAccessPointIdAndOwnerPeppolIdAndDirection(
+            AccessPoint accessPoint, String accessPointId, String ownerPeppolId, DocumentDirection direction);
 
     long countByOwnerPeppolIdAndDirectionAndScheduledOnBetween(
             String ownerPeppolId,

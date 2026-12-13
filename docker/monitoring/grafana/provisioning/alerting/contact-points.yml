@@ -11,3 +11,14 @@ contactPoints:
           recipient: ${DISCORD_CHANNEL}
           title: '{{ template "default.title" . }}'
           text: '{{ template "default.message" . }}'
+  - orgId: 1
+    name: peppol-failure-relay
+    receivers:
+      - uid: recommand-inbox-relay-webhook
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: http://peppol-alert-relay:8090/peppol-failure
+          httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: ${PEPPOL_ALERT_RELAY_TOKEN}

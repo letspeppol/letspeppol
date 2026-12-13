@@ -68,6 +68,25 @@ services:
     networks:
       - observability
 
+  peppol-alert-relay:
+    image: python:3.14-alpine
+    init: true
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    command: ["python", "-B", "/opt/peppol-alert-relay.py"]
+    environment:
+      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      GRAFANA_PUBLIC_URL: https://${GRAFANA_DOMAIN:?GRAFANA_DOMAIN must be set}:8443/
+    volumes:
+      - ./peppol-alert-relay/relay.py:/opt/peppol-alert-relay.py:ro
+    depends_on:
+      - loki
+    networks:
+      - observability
+      - alert-egress
+
   grafana:
     image: grafana/grafana:latest
     environment:
@@ -76,6 +95,7 @@ services:
       GF_SERVER_ROOT_URL: https://${GRAFANA_DOMAIN:?GRAFANA_DOMAIN must be set}:8443/
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       DISCORD_CHANNEL: ${DISCORD_CHANNEL:-}
+      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning
@@ -83,6 +103,7 @@ services:
     depends_on:
       - loki
       - mimir
+      - peppol-alert-relay
     networks:
       - observability
       - web
@@ -127,6 +148,8 @@ networks:
     name: observability
     driver: bridge
     internal: true
+  alert-egress:
+    driver: bridge
   web:
     external: true
     name: web
