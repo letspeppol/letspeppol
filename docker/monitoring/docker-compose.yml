@@ -76,7 +76,7 @@ services:
     read_only: true
     command: ["python", "-B", "/opt/peppol-alert-relay.py"]
     environment:
-      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-${RECOMMAND_ALERT_RELAY_TOKEN:-}}
+      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-}
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       GRAFANA_PUBLIC_URL: https://${GRAFANA_DOMAIN:?GRAFANA_DOMAIN must be set}:8443/
     volumes:
@@ -95,7 +95,7 @@ services:
       GF_SERVER_ROOT_URL: https://${GRAFANA_DOMAIN:?GRAFANA_DOMAIN must be set}:8443/
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       DISCORD_CHANNEL: ${DISCORD_CHANNEL:-}
-      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-${RECOMMAND_ALERT_RELAY_TOKEN:-}}
+      PEPPOL_ALERT_RELAY_TOKEN: ${PEPPOL_ALERT_RELAY_TOKEN:-}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning

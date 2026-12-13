@@ -52,7 +52,7 @@ Grafana has two separate warnings for failures recorded in the last 15 minutes:
 
 Both use the Peppol alert relay and the existing Discord webhook; other alerts still go directly through `ops-discord`. The relay adds an Explore link and up to five matching entries from the last 15 minutes. The preview shows only UTC timestamps and mapped reasons, never IDs, raw logs or invoice data. If Loki is unavailable, the warning and link still go out.
 
-1. Set `DISCORD_WEBHOOK_URL` and a shared `PEPPOL_ALERT_RELAY_TOKEN` (generate one with `openssl rand -hex 32`) in `docker/monitoring/.env_live`. Compose also accepts the previous `RECOMMAND_ALERT_RELAY_TOKEN` as a fallback. An unset token disables relay delivery.
+1. Set `DISCORD_WEBHOOK_URL` and `PEPPOL_ALERT_RELAY_TOKEN` in `docker/monitoring/.env_live`. Run `openssl rand -hex 32` and paste its output as the token value. Monitoring Compose passes the same token to Grafana and the relay; the proxy and app do not need either secret. An unset token disables relay delivery.
 2. Deploy the updated proxy and enable its `loki` profile alongside the existing profiles, so operator logs reach Alloy on port `3202`. Without Loki logs, the metrics can still fire but there will be no entries to preview.
 3. From `docker/monitoring`, apply the monitoring changes with `docker compose --env-file .env_live up -d peppol-alert-relay grafana`. Restart Grafana if its provisioning files changed without a container recreation.
 
