@@ -5,12 +5,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.letspeppol.proxy.exception.DuplicateRequestException;
 import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.DocumentDirection;
 import org.letspeppol.proxy.model.DocumentType;
 import org.letspeppol.proxy.model.UblDocument;
 import org.letspeppol.proxy.repository.AppLinkRepository;
 import org.letspeppol.proxy.repository.UblDocumentRepository;
+import org.letspeppol.proxy.util.HashUtil;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -21,10 +23,13 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class UblDocumentReceiverServiceTest {
@@ -41,6 +46,29 @@ class UblDocumentReceiverServiceTest {
         var saved = org.mockito.ArgumentCaptor.forClass(UblDocument.class);
         verify(ublDocumentRepository).save(saved.capture());
         assertThat(saved.getValue().getType()).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"OUTGOING", "INCOMING"})
+    void onlyAnIncomingHashMatchCountsAsAlreadyReceived(DocumentDirection directionOfStoredDocument) {
+        String xml = "<Invoice/>";
+        String owner = "0208:0685912734";
+        boolean incomingMatch = directionOfStoredDocument == DocumentDirection.INCOMING;
+        when(ublDocumentRepository.existsByHashAndOwnerPeppolIdAndDirection(HashUtil.sha256(xml), owner, DocumentDirection.INCOMING))
+                .thenReturn(incomingMatch);
+        var acknowledge = mock(Runnable.class);
+        if (incomingMatch) {
+            assertThatThrownBy(() -> service.createAsReceived("sender", owner, xml, AccessPoint.RECOMMAND, "received-id", acknowledge))
+                    .isInstanceOf(DuplicateRequestException.class);
+            verify(ublDocumentRepository, never()).save(any());
+        } else {
+            when(ublDocumentRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+            service.createAsReceived("sender", owner, xml, AccessPoint.RECOMMAND, "received-id", acknowledge);
+            var saved = org.mockito.ArgumentCaptor.forClass(UblDocument.class);
+            verify(ublDocumentRepository).save(saved.capture());
+            assertThat(saved.getValue().getDirection()).isEqualTo(DocumentDirection.INCOMING);
+        }
+        verify(acknowledge).run();
     }
 
     @Mock

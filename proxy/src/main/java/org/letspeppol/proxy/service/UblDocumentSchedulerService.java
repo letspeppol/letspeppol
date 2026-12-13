@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import static java.lang.Math.max;
+import static org.letspeppol.proxy.service.DocumentFailureMonitor.SendReason.*;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -41,6 +42,7 @@ public class UblDocumentSchedulerService {
     private final AccessPointServiceRegistry accessPointServiceRegistry;
     private final BackupService backupService;
     private final BalanceService balanceService;
+    private final DocumentFailureMonitor failureMonitor;
 
     @Value("${scheduler.send.slow-down-factor:2}")
     private int sendSlowDownFactor;
@@ -71,16 +73,24 @@ public class UblDocumentSchedulerService {
         if (accessPoint == AccessPoint.NONE) {
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, "Proxy error : PeppolId is not registered to send"));
+            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), SENDER_NOT_REGISTERED);
             return;
         }
         AccessPointServiceInterface service = accessPointServiceRegistry.get(accessPoint);
         if (service == null) {
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, "Proxy error : Peppol Access Point not active"));
+            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), ACCESS_POINT_UNAVAILABLE);
             return;
         }
         if (ublDocument.getPartnerPeppolId().equals(ublDocument.getOwnerPeppolId())) {
-            String loopbackId = loopbackDocument(ublDocument);
+            String loopbackId;
+            try {
+                loopbackId = loopbackDocument(ublDocument);
+            } catch (RuntimeException e) {
+                failureMonitor.importFailed(AccessPoint.LOOPBACK, ublDocument.getId(), e);
+                throw e;
+            }
             log.info("Successful processed loopback document {} bypassed Peppol Access Point {} | balance = {} ", ublDocument.getId(), accessPoint, balanceService.decrement());
             pickedUp(ublDocument, AccessPoint.LOOPBACK, loopbackId.toString());
             return;
@@ -102,12 +112,17 @@ public class UblDocumentSchedulerService {
             clearAuthorizationFailures(ublDocument);
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, e.getMessage()));
+            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), PROVIDER_REJECTED);
             log.warn("PEPPOL_SEND_FAILED document={} accessPoint={} reason={}",
                     ublDocument.getId(), accessPoint, e.getMessage());
             return;
+        } catch (RuntimeException e) {
+            failureMonitor.sendFailed(accessPoint, ublDocument.getId(), SEND_ATTEMPT_FAILED);
+            throw e; // Preserve existing delivery state and retry behavior for uncertain submissions.
         }
         if (accessPointId == null) {
             ublDocument.setScheduledOn(ublDocument.getScheduledOn().plus(1, ChronoUnit.HOURS)); //Postpone 1 hour to try again
+            failureMonitor.sendFailed(accessPoint, ublDocument.getId(), SEND_DEFERRED);
             return;
         }
         clearAuthorizationFailures(ublDocument);
@@ -136,6 +151,7 @@ public class UblDocumentSchedulerService {
         Instant retryOn = now.plus(AUTHORIZATION_RETRY_DELAY);
         Instant deadline = firstFailure.plus(AUTHORIZATION_RETRY_WINDOW);
         document.setScheduledOn(retryOn.isBefore(deadline) ? retryOn : deadline);
+        failureMonitor.sendFailed(accessPoint, document.getId(), AUTHORIZATION_RETRY);
         log.warn("PEPPOL_SEND_AUTHORIZATION_RETRY document={} sender={} accessPoint={} attempt={}/{} retryOn={}",
                 document.getId(), document.getOwnerPeppolId(), accessPoint, attempts,
                 MAX_AUTHORIZATION_ATTEMPTS, document.getScheduledOn());
@@ -153,6 +169,7 @@ public class UblDocumentSchedulerService {
         }
         pickedUp(document, accessPoint, null);
         delivered(document, new StatusReport(false, message));
+        failureMonitor.terminalSendFailed(accessPoint, document.getId(), companyMissing ? SENDER_NOT_REGISTERED : AUTHORIZATION_FAILED);
         log.error("PEPPOL_SEND_AUTHORIZATION_FAILED document={} sender={} accessPoint={} httpStatus=401 companyMissing={} reason={}",
                 document.getId(), document.getOwnerPeppolId(), accessPoint, companyMissing, message);
     }
@@ -201,13 +218,22 @@ public class UblDocumentSchedulerService {
         AccessPointServiceInterface service = accessPointServiceRegistry.get(accessPoint);
         if (service == null) {
             delivered(ublDocument, new StatusReport(false, "Proxy error : Peppol Access Point no longer active"));
+            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), ACCESS_POINT_UNAVAILABLE);
             return;
         }
-        StatusReport statusReport = service.getStatus(ublDocument);
-        if (statusReport == null) {
-            return;
+        StatusReport statusReport;
+        try {
+            statusReport = service.getStatus(ublDocument);
+        } catch (RuntimeException e) {
+            failureMonitor.sendFailed(accessPoint, ublDocument.getId(), DELIVERY_STATUS_UNAVAILABLE);
+            throw e;
         }
-        delivered(ublDocument, statusReport);
+        if (statusReport != null) {
+            delivered(ublDocument, statusReport);
+            if (!statusReport.success()) {
+                failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), DELIVERY_REJECTED);
+            }
+        }
     }
 
     private void pickedUp(UblDocument ublDocument, AccessPoint accessPoint, String accessPointId) {
@@ -252,11 +278,7 @@ public class UblDocumentSchedulerService {
                 null
         );
         loopbackUblDocument = ublDocumentRepository.save(loopbackUblDocument);
-        try {
-            backupService.backupFile(loopbackUblDocument);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        backupService.backupReceivedFile(loopbackUblDocument);
         return loopbackUblDocument.getId().toString();
     }
 }

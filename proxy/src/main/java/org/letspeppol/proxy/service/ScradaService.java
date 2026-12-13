@@ -14,6 +14,7 @@ import org.letspeppol.proxy.model.Registry;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -53,8 +54,8 @@ public class ScradaService implements AccessPointServiceInterface {
     private final Counter registerCounter;
     private final Counter unregisterCounter;
     private final Counter documentSendCounter;
-    private final Counter documentReceivedCounter;
     private final ObjectMapper objectMapper;
+    private final DocumentFailureMonitor failureMonitor;
 
     @Override
     public AccessPoint getType() {
@@ -307,44 +308,17 @@ public class ScradaService implements AccessPointServiceInterface {
     /// DOCS : [Scrada : Get inbound document](https://www.scrada.be/api-documentation/#tag/Peppol-inbound/paths/~1v1~1company~1{companyID}~1peppol~1inbound~1document~1{documentID}/get)
     /// DOCS : [Scrada : Confirm inbound document](https://www.scrada.be/api-documentation/#tag/Peppol-inbound/paths/~1v1~1company~1%7BcompanyID%7D~1peppol~1inbound~1document~1%7BdocumentID%7D~1confirm/put)
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void receiveDocuments() {
-        System.out.print("?");
+        UnconfirmedInboundDocuments inbox;
         try {
-            UnconfirmedInboundDocuments unconfirmedInboundDocuments = scradaWebClient
+            inbox = scradaWebClient
                     .get()
                     .uri("/inbound/document/unconfirmed")
                     .retrieve()
                     .bodyToMono(UnconfirmedInboundDocuments.class)
                     .blockOptional()
                     .orElseThrow(() -> new IllegalStateException("Empty response from Scrada get unconfirmed inbound documents"));
-
-            for (InboundDocument inboundDocument : unconfirmedInboundDocuments.results()) {
-                log.debug("Received document {} from {} to {}", inboundDocument.id(), inboundDocument.peppolSenderID(), inboundDocument.peppolReceiverID());
-                documentReceivedCounter.increment();
-                String ubl = scradaWebClient
-                        .get()
-                        .uri("/inbound/document/{documentID}", inboundDocument.id())
-                        .retrieve()
-                        .bodyToMono(String.class)
-                        .blockOptional()
-                        .orElseThrow(() -> new IllegalStateException("Empty response from Scrada get inbound document"));
-
-                ublDocumentReceiverService.createAsReceived(
-                        inboundDocument.peppolSenderID(),
-                        inboundDocument.peppolReceiverID(),
-                        ubl,
-                        AccessPoint.SCRADA,
-                        inboundDocument.id(),
-                        () -> {
-                            scradaWebClient
-                                    .put()
-                                    .uri("/inbound/document/{documentID}/confirm", inboundDocument.id())
-                                    .retrieve()
-                                    .toBodilessEntity()
-                                    .block();
-                        }
-                );
-            }
         } catch (WebClientResponseException e) { // HTTP error (non-2xx)
             log.error("Scrada inbound API error {} {}: {}", e.getStatusCode().value(), e.getStatusText(), e.getResponseBodyAsString(), e);
             throw new RuntimeException("Scrada API error: " + e.getStatusCode(), e);
@@ -352,6 +326,38 @@ public class ScradaService implements AccessPointServiceInterface {
             log.error("Scrada inbound API call error {}", e.toString(), e);
             throw new RuntimeException("Failed to call Scrada API", e);
         }
+        for (InboundDocument document : inbox.results()) {
+            failureMonitor.receiveInboxItem(AccessPoint.SCRADA, document.id(), () -> receiveInboxDocument(document));
+        }
+    }
+
+    private void receiveInboxDocument(InboundDocument document) {
+        String id = document.id();
+        if (id == null || id.isBlank()) {
+            throw new IllegalStateException("Scrada inbox item is missing its document ID");
+        }
+        String receiver = document.peppolReceiverID();
+        if (receiver != null && !receiver.isBlank()
+                && ublDocumentReceiverService.hasReceived(AccessPoint.SCRADA, id, receiver)) {
+            confirmInboxDocument(id);
+            return;
+        }
+        String ubl = scradaWebClient.get()
+                .uri("/inbound/document/{documentID}", id)
+                .retrieve()
+                .bodyToMono(String.class)
+                .blockOptional()
+                .orElseThrow(() -> new IllegalStateException("Empty response from Scrada get inbound document"));
+        ublDocumentReceiverService.createAsReceived(document.peppolSenderID(), receiver, ubl,
+                AccessPoint.SCRADA, id, () -> confirmInboxDocument(id));
+    }
+
+    private void confirmInboxDocument(String id) {
+        scradaWebClient.put()
+                .uri("/inbound/document/{documentID}/confirm", id)
+                .retrieve()
+                .toBodilessEntity()
+                .block();
     }
 
     /// NOT IMPLEMENTED

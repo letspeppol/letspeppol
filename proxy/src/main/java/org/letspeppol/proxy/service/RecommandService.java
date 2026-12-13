@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.dto.PeppolSettings;
 import org.letspeppol.proxy.exception.AlreadyRegisteredException;
+import org.letspeppol.proxy.exception.DuplicateRequestException;
 import org.letspeppol.proxy.dto.StatusReport;
 import org.letspeppol.proxy.dto.recommand.CreateCompanyRequest;
 import org.letspeppol.proxy.dto.recommand.CreateCompanyResponse;
@@ -32,6 +33,7 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -68,6 +70,7 @@ public class RecommandService implements AccessPointServiceInterface {
     private final Counter registerCounter;
     private final Counter unregisterCounter;
     private final Counter documentSendCounter;
+    private final DocumentFailureMonitor failureMonitor;
 
     @Override
     public AccessPoint getType() {
@@ -467,24 +470,33 @@ public class RecommandService implements AccessPointServiceInterface {
 
     @Override
     public void receiveDocument(UblDocument ublDocument) {
-        ublDocumentReceiverService.createAsReceived(
-                requireText(ublDocument.getPartnerPeppolId(), "Sender Peppol ID"),
-                requireText(ublDocument.getOwnerPeppolId(), "Receiver Peppol ID"),
-                requireText(ublDocument.getUbl(), "UBL document"),
-                AccessPoint.RECOMMAND,
-                requireText(ublDocument.getAccessPointId(), "Recommand document ID"),
-                null
-        );
+        try {
+            ublDocumentReceiverService.createAsReceived(
+                    requireText(ublDocument.getPartnerPeppolId(), "Sender Peppol ID"),
+                    requireText(ublDocument.getOwnerPeppolId(), "Receiver Peppol ID"),
+                    requireText(ublDocument.getUbl(), "UBL document"),
+                    AccessPoint.RECOMMAND,
+                    requireText(ublDocument.getAccessPointId(), "Recommand document ID"),
+                    null
+            );
+        } catch (DuplicateRequestException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            failureMonitor.importFailed(AccessPoint.RECOMMAND, ublDocument.getAccessPointId(), e);
+            throw e;
+        }
     }
 
     /// Recommand API: GET /api/v1/inbox, GET /api/v1/documents/{documentId},
     /// and POST /api/v1/documents/{documentId}/mark-as-read
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED) // The receiver commits each document separately.
     public void receiveDocuments() {
+        InboxResponse inbox;
         try {
-            InboxResponse inbox = recommandWebClient
+            inbox = recommandWebClient
                     .get()
-                    .uri(uriBuilder -> uriBuilder.path("/inbox").build())
+                    .uri("/inbox")
                     .retrieve()
                     .bodyToMono(InboxResponse.class)
                     .blockOptional()
@@ -492,32 +504,42 @@ public class RecommandService implements AccessPointServiceInterface {
             if (!inbox.success() || inbox.documents() == null) {
                 throw new IllegalStateException("Recommand did not return inbox documents");
             }
-
-            inbox.documents().stream()
-                    .filter(document -> "incoming".equals(document.direction()))
-                    .filter(document -> document.readAt() == null)
-                    .forEach(this::receiveInboxDocument);
         } catch (WebClientResponseException e) {
             throw apiFailure("get inbox", e);
         } catch (Exception e) {
             throw callFailure("get inbox", e);
         }
+
+        for (var document : inbox.documents()) {
+            if (!"incoming".equals(document.direction()) || document.readAt() != null) {
+                continue;
+            }
+            failureMonitor.receiveInboxItem(AccessPoint.RECOMMAND, document.id(), () -> receiveInboxDocument(document));
+        }
     }
 
     private void receiveInboxDocument(InboxResponse.InboxDocument inboxDocument) {
-        JsonNode document = getDocument(inboxDocument.id());
+        String documentId = requireText(inboxDocument.id(), "Recommand document ID");
+        String inboxReceiver = inboxDocument.receiverId();
+        if (inboxReceiver != null && !inboxReceiver.isBlank()
+                && ublDocumentReceiverService.hasReceived(AccessPoint.RECOMMAND, documentId, inboxReceiver)) {
+            // The import committed on an earlier poll, but the provider still lists it as unread.
+            markAsRead(documentId);
+            return;
+        }
+        JsonNode document = getDocument(documentId);
         String ubl = textValue(document, "xml");
         String senderId = textValue(document, "senderId");
         String receiverId = textValue(document, "receiverId");
 
-        log.debug("Receiving Recommand document {} from {} to {}", inboxDocument.id(), senderId, receiverId);
+        log.debug("Receiving Recommand document {} from {} to {}", documentId, senderId, receiverId);
         ublDocumentReceiverService.createAsReceived(
                 senderId,
                 receiverId,
                 ubl,
                 AccessPoint.RECOMMAND,
-                inboxDocument.id(),
-                () -> markAsRead(inboxDocument.id())
+                documentId,
+                () -> markAsRead(documentId)
         );
     }
 
