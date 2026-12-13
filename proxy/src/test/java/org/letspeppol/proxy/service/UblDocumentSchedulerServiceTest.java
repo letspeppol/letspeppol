@@ -2,6 +2,7 @@ package org.letspeppol.proxy.service;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.letspeppol.proxy.dto.StatusReport;
 import org.letspeppol.proxy.exception.SendAuthorizationException;
 import org.letspeppol.proxy.exception.SendDocumentException;
 import org.letspeppol.proxy.model.AccessPoint;
@@ -17,6 +18,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.letspeppol.proxy.service.DocumentFailureMonitor.SendReason.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -28,6 +31,7 @@ class UblDocumentSchedulerServiceTest {
     private final AccessPointServiceInterface provider = mock(AccessPointServiceInterface.class);
     private final BackupService backups = mock(BackupService.class);
     private final BalanceService balance = new BalanceService();
+    private final DocumentFailureMonitor failureMonitor = mock(DocumentFailureMonitor.class);
     private UblDocumentSchedulerService scheduler;
     private UblDocument document;
 
@@ -60,7 +64,44 @@ class UblDocumentSchedulerServiceTest {
         assertThat(document.getAccessPointDetails()).isNull();
         assertThat(other.getAccessPointId()).isEqualTo("accepted-document");
         assertThat(balance.get()).isEqualTo(-1); // Only the accepted document is charged.
+        verify(failureMonitor).terminalSendFailed(AccessPoint.RECOMMAND, document.getId(), PROVIDER_REJECTED);
+        verifyNoMoreInteractions(failureMonitor);
         verify(registry, never()).markNotRegistered(any(), any());
+    }
+
+    @Test
+    void reportsUnexpectedSendFailuresWithoutMarkingTheDocumentDelivered() {
+        var failure = new IllegalStateException("Provider unavailable");
+        when(provider.sendDocument(document)).thenThrow(failure);
+
+        assertThatThrownBy(scheduler::sendDueOutgoing).isSameAs(failure);
+
+        assertThat(document.getProcessedOn()).isNull();
+        assertThat(document.getAccessPoint()).isNull();
+        verify(failureMonitor).sendFailed(AccessPoint.RECOMMAND, document.getId(), SEND_ATTEMPT_FAILED);
+        verifyNoMoreInteractions(failureMonitor);
+    }
+
+    @Test
+    void reportsNegativeDeliveryStatusButNotPendingOrSuccessfulDelivery() {
+        document.setAccessPoint(AccessPoint.SCRADA);
+        UblDocument pending = outgoing("0208:0123456789");
+        pending.setAccessPoint(AccessPoint.SCRADA);
+        UblDocument delivered = outgoing("0208:0123456789");
+        delivered.setAccessPoint(AccessPoint.SCRADA);
+        when(providers.get(AccessPoint.SCRADA)).thenReturn(provider);
+        when(documents.findAllByDirectionAndProcessedOnIsNullAndAccessPointIsNotNull(eq(DocumentDirection.OUTGOING), any()))
+                .thenReturn(List.of(document, pending, delivered));
+        when(provider.getStatus(document)).thenReturn(new StatusReport(false, "Provider delivery failed"));
+        when(provider.getStatus(delivered)).thenReturn(new StatusReport(true, null));
+
+        scheduler.synchronizeOutgoingDocuments();
+
+        assertThat(document.getProcessedStatus()).isEqualTo("Provider delivery failed");
+        assertThat(pending.getProcessedOn()).isNull();
+        assertThat(delivered.getProcessedOn()).isNotNull();
+        verify(failureMonitor).terminalSendFailed(AccessPoint.SCRADA, document.getId(), DELIVERY_REJECTED);
+        verifyNoMoreInteractions(failureMonitor);
     }
 
     @Test
@@ -96,6 +137,8 @@ class UblDocumentSchedulerServiceTest {
         assertThat(document.getProcessedOn()).isNotNull();
         assertThat(document.getProcessedStatus()).contains("could not be authorized", "retry limit reached");
         assertThat(document.getAccessPoint()).isEqualTo(AccessPoint.RECOMMAND);
+        verify(failureMonitor, times(2)).sendFailed(AccessPoint.RECOMMAND, document.getId(), AUTHORIZATION_RETRY);
+        verify(failureMonitor).terminalSendFailed(AccessPoint.RECOMMAND, document.getId(), AUTHORIZATION_FAILED);
     }
 
     @Test
@@ -166,8 +209,9 @@ class UblDocumentSchedulerServiceTest {
     }
 
     private UblDocumentSchedulerService newScheduler() {
-        var result = new UblDocumentSchedulerService(documents, registry, providers, backups, balance);
+        var result = new UblDocumentSchedulerService(documents, registry, providers, backups, balance, failureMonitor);
         ReflectionTestUtils.setField(result, "sendSlowDownFactor", 2);
+        ReflectionTestUtils.setField(result, "synchronizeLimitPerInterval", 60);
         return result;
     }
 
@@ -178,6 +222,7 @@ class UblDocumentSchedulerServiceTest {
         result.setPartnerPeppolId("0208:1023290711");
         result.setDirection(DocumentDirection.OUTGOING);
         result.setScheduledOn(Instant.now().minusSeconds(1));
+        result.setUpdatedOn(Instant.now());
         result.setDownloadCount(0);
         return result;
     }

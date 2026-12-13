@@ -28,6 +28,7 @@ Grafana is available through Traefik at `https://<GRAFANA_DOMAIN>:8443`.
 | Loki     | Central log store                         |
 | Alloy    | Agent scraping metrics + receiving logs   |
 | Grafana  | Dashboards, log exploration, alerting     |
+| Peppol alert relay | Adds a redacted Loki log preview and Explore link to import and send alerts |
 
 Alloy scrapes the blue and green application services through deployment-specific aliases and remote-writes into Mimir with tenant `1`. Logs pushed to `http://alloy:3200/loki/api/v1/push` are forwarded into Loki.
 
@@ -39,6 +40,21 @@ Grafana is pre-provisioned with:
 - Dashboards: `KYC Service Overview` (`docker/monitoring/grafana/dashboards`)
 
 Files under `grafana/dashboards` are automatically loaded into the *KYC* folder.
+
+## Peppol import and send alerts
+
+Grafana has two separate warnings for failures recorded in the last 15 minutes:
+
+| Alert | What it covers | Explore filter |
+|-------|----------------|----------------|
+| **Peppol invoice import failures** | Provider inbox polling or item failures, including failed downloads, imports and acknowledgements. Recommand and Scrada continue with other items; failed downloads stay unacknowledged. On retry, committed documents are acknowledged without downloading them again. | `{source="proxy"} |= "PEPPOL_IMPORT_FAILED"` |
+| **Peppol invoice send failures** | Failed send attempts (including authorization retries), terminal provider rejections, and failed delivery-status checks. A failed check means the outcome is unknown, not necessarily that delivery failed. | `{source="proxy"} |= "PEPPOL_OUTBOUND_FAILED"` |
+
+Both use the Peppol alert relay and the existing Discord webhook; other alerts still go directly through `ops-discord`. The relay adds an Explore link and up to five matching entries from the last 15 minutes. The preview shows only UTC timestamps and mapped reasons, never IDs, raw logs or invoice data. If Loki is unavailable, the warning and link still go out.
+
+1. Set `DISCORD_WEBHOOK_URL` and a shared `PEPPOL_ALERT_RELAY_TOKEN` (generate one with `openssl rand -hex 32`) in `docker/monitoring/.env_live`. Compose also accepts the previous `RECOMMAND_ALERT_RELAY_TOKEN` as a fallback. An unset token disables relay delivery.
+2. Deploy the updated proxy and enable its `loki` profile alongside the existing profiles, so operator logs reach Alloy on port `3202`. Without Loki logs, the metrics can still fire but there will be no entries to preview.
+3. From `docker/monitoring`, apply the monitoring changes with `docker compose --env-file .env_live up -d peppol-alert-relay grafana`. Restart Grafana if its provisioning files changed without a container recreation.
 
 ## Validating data flow
 

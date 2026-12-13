@@ -1,6 +1,115 @@
 apiVersion: 1
 groups:
     - orgId: 1
+      name: proxy-peppol
+      folder: Infrastructure
+      interval: 1m
+      rules:
+        - uid: recommand-inbox-item-failures
+          title: Peppol invoice import failures
+          condition: B
+          data:
+            - refId: A
+              relativeTimeRange:
+                from: 900
+                to: 0
+              datasourceUid: mimir
+              model:
+                datasource:
+                    type: prometheus
+                    uid: mimir
+                editorMode: code
+                expr: sum(increase(peppol_import_failures_total{service="proxy"}[15m])) or vector(0)
+                instant: true
+                range: false
+                refId: A
+            - refId: B
+              relativeTimeRange:
+                from: 0
+                to: 0
+              datasourceUid: __expr__
+              model:
+                conditions:
+                    - evaluator:
+                        params: [0]
+                        type: gt
+                      operator:
+                        type: and
+                      query:
+                        params: [B]
+                      reducer:
+                        params: []
+                        type: last
+                      type: query
+                datasource:
+                    type: __expr__
+                    uid: __expr__
+                expression: A
+                refId: B
+                type: threshold
+          noDataState: OK
+          execErrState: Error
+          for: 0s
+          annotations:
+            summary: One or more Peppol invoice imports failed in the last 15 minutes
+            description: Check proxy logs for PEPPOL_IMPORT_FAILED. Failed downloads are left unacknowledged, and other items in the inbox continue.
+          labels:
+            severity: warning
+            service: proxy
+          isPaused: false
+        - uid: peppol-invoice-send-failures
+          title: Peppol invoice send failures
+          condition: B
+          data:
+            - refId: A
+              relativeTimeRange:
+                from: 900
+                to: 0
+              datasourceUid: mimir
+              model:
+                datasource:
+                    type: prometheus
+                    uid: mimir
+                editorMode: code
+                expr: sum(increase(peppol_send_failures_total{service="proxy"}[15m])) or vector(0)
+                instant: true
+                range: false
+                refId: A
+            - refId: B
+              relativeTimeRange:
+                from: 0
+                to: 0
+              datasourceUid: __expr__
+              model:
+                conditions:
+                    - evaluator:
+                        params: [0]
+                        type: gt
+                      operator:
+                        type: and
+                      query:
+                        params: [B]
+                      reducer:
+                        params: []
+                        type: last
+                      type: query
+                datasource:
+                    type: __expr__
+                    uid: __expr__
+                expression: A
+                refId: B
+                type: threshold
+          noDataState: OK
+          execErrState: Error
+          for: 0s
+          annotations:
+            summary: One or more Peppol invoice sends or delivery checks failed in the last 15 minutes
+            description: Check proxy logs for PEPPOL_OUTBOUND_FAILED to distinguish a retryable problem from a rejected delivery.
+          labels:
+            severity: warning
+            service: proxy
+          isPaused: false
+    - orgId: 1
       name: host-metrics
       folder: Infrastructure
       interval: 5m

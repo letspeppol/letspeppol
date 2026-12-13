@@ -11,7 +11,6 @@ import org.letspeppol.proxy.exception.ServiceUnavailableException;
 import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.model.UblDocument;
 import org.letspeppol.proxy.model.Registry;
-import org.letspeppol.proxy.exception.DuplicateRequestException;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -56,6 +55,7 @@ public class ScradaService implements AccessPointServiceInterface {
     private final Counter unregisterCounter;
     private final Counter documentSendCounter;
     private final ObjectMapper objectMapper;
+    private final DocumentFailureMonitor failureMonitor;
 
     @Override
     public AccessPoint getType() {
@@ -327,13 +327,7 @@ public class ScradaService implements AccessPointServiceInterface {
             throw new RuntimeException("Failed to call Scrada API", e);
         }
         for (InboundDocument document : inbox.results()) {
-            try {
-                receiveInboxDocument(document);
-            } catch (DuplicateRequestException e) {
-                log.debug("Scrada document {} was already stored", document.id());
-            } catch (RuntimeException e) {
-                log.error("Failed to receive Scrada document {}", document.id(), e);
-            }
+            failureMonitor.receiveInboxItem(AccessPoint.SCRADA, document.id(), () -> receiveInboxDocument(document));
         }
     }
 

@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +74,7 @@ class RecommandServiceTest {
     private UblDocumentReceiverService receiverService;
     private RegistryRepository registryRepository;
     private Counter registerCounter;
+    private PrometheusMeterRegistry meters;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -87,10 +90,10 @@ class RecommandServiceTest {
     private RecommandService newService(UblDocumentReceiverService receiver, int maxResponseBytes) {
         var webClient = new RecommandConfig().recommandWebClient(
                 "http://127.0.0.1:" + server.getAddress().getPort(), "api-key", "api-secret", maxResponseBytes);
-        var meters = new SimpleMeterRegistry();
+        meters = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         registerCounter = meters.counter("register");
         return new RecommandService(receiver, registryRepository, webClient, objectMapper, registerCounter,
-                meters.counter("unregister"), meters.counter("send"));
+                meters.counter("unregister"), meters.counter("send"), new DocumentFailureMonitor(meters));
     }
 
     @AfterEach
@@ -589,7 +592,7 @@ class RecommandServiceTest {
     }
 
     @Test
-    void leavesAFailedDownloadUnacknowledgedWithoutBlockingTheNextInvoice() {
+    void reportsAFailedDownloadWithoutAcknowledgingItOrBlockingTheNextInvoice() {
         respondInbox("unavailable", "available");
         respond(503, "{}");
         respondIncomingDocument("available", "small note");
@@ -605,6 +608,7 @@ class RecommandServiceTest {
         assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
                 "GET /api/v1/inbox", "GET /api/v1/documents/unavailable",
                 "GET /api/v1/documents/available", "POST /api/v1/documents/available/mark-as-read");
+        assertThat(meters.scrape()).contains("peppol_import_failures_total{access_point=\"RECOMMAND\",service=\"proxy\"} 1.0");
     }
 
     @Test
@@ -687,6 +691,7 @@ class RecommandServiceTest {
         assertThat(lastBackup).isRegularFile();
         assertThat(balance.get()).isEqualTo(-2);
         assertThat(received.count()).isEqualTo(2);
+        assertThat(meters.scrape()).contains("peppol_import_failures_total{access_point=\"RECOMMAND\",service=\"proxy\"} 2.0");
         assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
                 "GET /api/v1/inbox",
                 "GET /api/v1/documents/first",
@@ -709,6 +714,7 @@ class RecommandServiceTest {
         poller.receiveDocuments();
 
         assertThat(committed).containsExactlyInAnyOrder("first", "rollback", "last");
+        assertThat(meters.scrape()).contains("peppol_import_failures_total{access_point=\"RECOMMAND\",service=\"proxy\"} 3.0");
         assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
                 "GET /api/v1/inbox",
                 "POST /api/v1/documents/first/mark-as-read",

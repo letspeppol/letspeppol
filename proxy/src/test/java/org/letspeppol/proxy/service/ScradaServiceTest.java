@@ -2,6 +2,7 @@ package org.letspeppol.proxy.service;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -59,6 +60,7 @@ class ScradaServiceTest {
             exchange.close();
         });
         server.start();
+        var metrics = new SimpleMeterRegistry();
         try {
             var receiver = mock(UblDocumentReceiverService.class);
             when(receiver.hasReceived(AccessPoint.SCRADA, "committed", recipient)).thenReturn(true);
@@ -67,15 +69,17 @@ class ScradaServiceTest {
                 return null;
             }).when(receiver).createAsReceived(any(), any(), eq("<Invoice/>"), eq(AccessPoint.SCRADA), eq("available"), any());
             var service = new ScradaService(receiver, WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper(), new DocumentFailureMonitor(metrics));
 
             service.receiveDocuments();
 
             assertThat(requests).containsExactly("GET /inbound/document/unconfirmed", "PUT /inbound/document/committed/confirm",
                     "GET /inbound/document/unavailable", "GET /inbound/document/available", "PUT /inbound/document/available/confirm");
             verify(receiver, never()).createAsReceived(any(), any(), any(), any(), eq("unavailable"), any());
+            assertThat(metrics.get("peppol_import_failures_total").tag("access_point", "SCRADA").counter().count()).isEqualTo(1);
         } finally {
             server.stop(0);
+            metrics.close();
         }
     }
 
@@ -118,7 +122,8 @@ class ScradaServiceTest {
         try {
             var service = new ScradaService(mock(UblDocumentReceiverService.class),
                     WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper(),
+                    new DocumentFailureMonitor(new SimpleMeterRegistry()));
             assertThatThrownBy(() -> service.register(new Registry("0208:0123456789", AccessPoint.NONE, null),
                     new RegistrationRequest("Example", "EN", "BE")))
                     .isInstanceOfSatisfying(AlreadyRegisteredException.class, conflict -> {
@@ -152,7 +157,8 @@ class ScradaServiceTest {
         try {
             var service = new ScradaService(mock(UblDocumentReceiverService.class),
                     WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper(),
+                    new DocumentFailureMonitor(new SimpleMeterRegistry()));
             var document = new UblDocument();
             document.setId(UUID.randomUUID());
             document.setType(type);

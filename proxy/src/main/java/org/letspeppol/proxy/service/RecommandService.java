@@ -70,6 +70,7 @@ public class RecommandService implements AccessPointServiceInterface {
     private final Counter registerCounter;
     private final Counter unregisterCounter;
     private final Counter documentSendCounter;
+    private final DocumentFailureMonitor failureMonitor;
 
     @Override
     public AccessPoint getType() {
@@ -469,14 +470,21 @@ public class RecommandService implements AccessPointServiceInterface {
 
     @Override
     public void receiveDocument(UblDocument ublDocument) {
-        ublDocumentReceiverService.createAsReceived(
-                requireText(ublDocument.getPartnerPeppolId(), "Sender Peppol ID"),
-                requireText(ublDocument.getOwnerPeppolId(), "Receiver Peppol ID"),
-                requireText(ublDocument.getUbl(), "UBL document"),
-                AccessPoint.RECOMMAND,
-                requireText(ublDocument.getAccessPointId(), "Recommand document ID"),
-                null
-        );
+        try {
+            ublDocumentReceiverService.createAsReceived(
+                    requireText(ublDocument.getPartnerPeppolId(), "Sender Peppol ID"),
+                    requireText(ublDocument.getOwnerPeppolId(), "Receiver Peppol ID"),
+                    requireText(ublDocument.getUbl(), "UBL document"),
+                    AccessPoint.RECOMMAND,
+                    requireText(ublDocument.getAccessPointId(), "Recommand document ID"),
+                    null
+            );
+        } catch (DuplicateRequestException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            failureMonitor.importFailed(AccessPoint.RECOMMAND, ublDocument.getAccessPointId(), e);
+            throw e;
+        }
     }
 
     /// Recommand API: GET /api/v1/inbox, GET /api/v1/documents/{documentId},
@@ -506,13 +514,7 @@ public class RecommandService implements AccessPointServiceInterface {
             if (!"incoming".equals(document.direction()) || document.readAt() != null) {
                 continue;
             }
-            try {
-                receiveInboxDocument(document);
-            } catch (DuplicateRequestException e) {
-                log.debug("Recommand document {} was already stored", document.id());
-            } catch (RuntimeException e) {
-                log.error("Failed to receive Recommand document {}", document.id(), e);
-            }
+            failureMonitor.receiveInboxItem(AccessPoint.RECOMMAND, document.id(), () -> receiveInboxDocument(document));
         }
     }
 
