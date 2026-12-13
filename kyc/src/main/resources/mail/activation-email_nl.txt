@@ -6,8 +6,9 @@ Om de verificatie te voltooien, klik op de onderstaande link (7 dagen geldig):
 {{activationLink}}
 
 Volgende stappen (eID-ondertekeningssoftware en identiteitsverificatie)
-Installeer op Windows (x64) Let's Peppol eID Bridge:
-https://github.com/letspeppol/eid-bridge/releases/download/v1.1.0/LetsPeppol-eID-Bridge-1.1.0-windows-x64-unsigned.msi
+Installeer Let's Peppol eID Bridge op Windows 10 (versie 1809 of nieuwer) of Windows 11 (x64):
+https://github.com/letspeppol/eid-bridge/releases/download/v1.2.0/LetsPeppol-eID-Bridge-1.2.0-windows-x64-per-user-unsigned.msi
+Voer het installatieprogramma uit met het Windows-account waarmee u uw browser gebruikt. Voor de installatie zijn geen beheerdersrechten nodig. Het installatieprogramma is niet ondertekend, dus Windows kan een waarschuwing tonen.
 
 Start uw browser opnieuw en controleer of de Web eID-extensie is ingeschakeld. Volg onze onboarding-checklist voor installatie, testen en andere installatieopties:
 https://be.letspeppol.org/onboarding
