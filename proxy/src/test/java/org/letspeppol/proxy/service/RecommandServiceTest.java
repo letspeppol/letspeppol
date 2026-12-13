@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -17,21 +18,31 @@ import org.letspeppol.proxy.exception.SendDocumentException;
 import org.letspeppol.proxy.dto.PeppolSettings;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.letspeppol.proxy.config.RecommandConfig;
 import org.letspeppol.proxy.dto.RegistrationRequest;
 import org.letspeppol.proxy.dto.StatusReport;
 import org.letspeppol.proxy.model.AccessPoint;
+import org.letspeppol.proxy.model.DocumentDirection;
 import org.letspeppol.proxy.model.Registry;
 import org.letspeppol.proxy.model.UblDocument;
+import org.letspeppol.proxy.repository.AppLinkRepository;
 import org.letspeppol.proxy.repository.RegistryRepository;
+import org.letspeppol.proxy.repository.UblDocumentRepository;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,6 +57,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,24 +81,16 @@ class RecommandServiceTest {
 
         receiverService = mock(UblDocumentReceiverService.class);
         registryRepository = mock(RegistryRepository.class);
+        service = newService(receiverService, 32 * 1024 * 1024);
+    }
+
+    private RecommandService newService(UblDocumentReceiverService receiver, int maxResponseBytes) {
         var webClient = new RecommandConfig().recommandWebClient(
-                "http://127.0.0.1:" + server.getAddress().getPort(),
-                "api-key",
-                "api-secret"
-        );
-        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
-        registerCounter = meterRegistry.counter("register");
-        Counter unregisterCounter = meterRegistry.counter("unregister");
-        Counter sendCounter = meterRegistry.counter("send");
-        service = new RecommandService(
-                receiverService,
-                registryRepository,
-                webClient,
-                objectMapper,
-                registerCounter,
-                unregisterCounter,
-                sendCounter
-        );
+                "http://127.0.0.1:" + server.getAddress().getPort(), "api-key", "api-secret", maxResponseBytes);
+        var meters = new SimpleMeterRegistry();
+        registerCounter = meters.counter("register");
+        return new RecommandService(receiver, registryRepository, webClient, objectMapper, registerCounter,
+                meters.counter("unregister"), meters.counter("send"));
     }
 
     @AfterEach
@@ -582,6 +586,176 @@ class RecommandServiceTest {
                 org.assertj.core.groups.Tuple.tuple("POST", "/api/v1/documents/incoming-1/mark-as-read")
         );
         assertThat(readBody(requests.get(2)).path("read").asBoolean()).isTrue();
+    }
+
+    @Test
+    void leavesAFailedDownloadUnacknowledgedWithoutBlockingTheNextInvoice() {
+        respondInbox("unavailable", "available");
+        respond(503, "{}");
+        respondIncomingDocument("available", "small note");
+        respond(200, "{\"success\":true}");
+        doAnswer(call -> {
+            call.<Runnable>getArgument(5).run();
+            return null;
+        }).when(receiverService).createAsReceived(any(), any(), any(), eq(AccessPoint.RECOMMAND), eq("available"), any());
+
+        service.receiveDocuments();
+
+        verify(receiverService, never()).createAsReceived(any(), any(), any(), any(), eq("unavailable"), any());
+        assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
+                "GET /api/v1/inbox", "GET /api/v1/documents/unavailable",
+                "GET /api/v1/documents/available", "POST /api/v1/documents/available/mark-as-read");
+    }
+
+    @Test
+    void alreadyCommittedInboxDocumentIsAcknowledgedWithoutDownloadingItAgain() {
+        respondInbox("committed");
+        respond(200, "{\"success\":true}");
+        when(receiverService.hasReceived(AccessPoint.RECOMMAND, "committed", ID)).thenReturn(true);
+
+        service.receiveDocuments();
+
+        verify(receiverService, never()).createAsReceived(any(), any(), any(), any(), any(), any());
+        assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
+                "GET /api/v1/inbox", "POST /api/v1/documents/committed/mark-as-read");
+    }
+
+    @Test
+    void replayingTheFullInboxRetriesOnlyUncommittedItemsAndKeepsOneBackupPerInvoice(@TempDir Path backupDirectory)
+            throws Exception {
+        var dataSource = mock(DataSource.class);
+        var connection = mock(Connection.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getAutoCommit()).thenReturn(true);
+        var transactions = new DataSourceTransactionManager(dataSource);
+        var documents = mock(UblDocumentRepository.class);
+        var backups = new BackupService();
+        ReflectionTestUtils.setField(backups, "dataDirectory", backupDirectory.toString());
+        ReflectionTestUtils.setField(backups, "applicationName", "proxy");
+        var attempted = new HashMap<String, UblDocument>();
+        var committed = new HashSet<String>();
+        when(documents.existsByAccessPointAndAccessPointIdAndOwnerPeppolIdAndDirection(
+                eq(AccessPoint.RECOMMAND), any(String.class), eq(ID), eq(DocumentDirection.INCOMING)))
+                .thenAnswer(call -> committed.contains(call.getArgument(1)));
+        when(documents.save(any(UblDocument.class))).thenAnswer(call -> {
+            UblDocument document = call.getArgument(0);
+            String providerId = document.getAccessPointId();
+            boolean firstAttempt = attempted.put(providerId, document) == null;
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void beforeCommit(boolean readOnly) {
+                    if (firstAttempt && providerId.equals("rollback")) {
+                        assertThat(backups.backupFilePath(document)).isRegularFile();
+                        throw new IllegalStateException("Simulated database failure after writing the backup");
+                    }
+                }
+
+                @Override
+                public void afterCommit() {
+                    committed.add(providerId);
+                }
+            });
+            return document;
+        });
+        var balance = new BalanceService();
+        var received = new SimpleMeterRegistry().counter("received");
+        var receiver = (UblDocumentReceiverService) transactionalProxy(new UblDocumentReceiverService(
+                documents, mock(AppLinkRepository.class), backups, balance, received), transactions);
+        var poller = (RecommandService) transactionalProxy(newService(receiver, 1024), transactions);
+        String largeNote = "x".repeat(2048);
+        respondInbox("first", "oversized", "rollback", "last");
+        respondIncomingDocument("first", "small note");
+        respond(200, "{\"success\":true}");
+        respondIncomingDocument("oversized", largeNote);
+        respondIncomingDocument("rollback", "another note");
+        respondIncomingDocument("last", "final note");
+        respond(200, "{\"success\":true}");
+
+        poller.receiveDocuments();
+
+        verify(connection, times(6)).commit(); // Four read-only lookups and two successful imports.
+        verify(connection).rollback();
+        verify(documents, times(3)).save(any(UblDocument.class));
+        assertThat(attempted).containsOnlyKeys("first", "rollback", "last");
+        assertThat(committed).containsExactlyInAnyOrder("first", "last");
+        Path firstBackup = backups.backupFilePath(attempted.get("first"));
+        Path abandonedBackup = backups.backupFilePath(attempted.get("rollback"));
+        Path lastBackup = backups.backupFilePath(attempted.get("last"));
+        assertThat(firstBackup).isRegularFile();
+        assertThat(abandonedBackup).doesNotExist();
+        assertThat(lastBackup).isRegularFile();
+        assertThat(balance.get()).isEqualTo(-2);
+        assertThat(received.count()).isEqualTo(2);
+        assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
+                "GET /api/v1/inbox",
+                "GET /api/v1/documents/first",
+                "POST /api/v1/documents/first/mark-as-read",
+                "GET /api/v1/documents/oversized",
+                "GET /api/v1/documents/rollback",
+                "GET /api/v1/documents/last",
+                "POST /api/v1/documents/last/mark-as-read");
+
+        requests.clear();
+        // Reoffer the entire batch at the same limit. The oversized download still fails, but the
+        // earlier successes are not downloaded again and the invoice after it can commit this time.
+        respondInbox("first", "oversized", "rollback", "last");
+        respond(200, "{\"success\":true}");
+        respondIncomingDocument("oversized", largeNote);
+        respondIncomingDocument("rollback", "another note");
+        respond(200, "{\"success\":true}");
+        respond(200, "{\"success\":true}");
+
+        poller.receiveDocuments();
+
+        assertThat(committed).containsExactlyInAnyOrder("first", "rollback", "last");
+        assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
+                "GET /api/v1/inbox",
+                "POST /api/v1/documents/first/mark-as-read",
+                "GET /api/v1/documents/oversized",
+                "GET /api/v1/documents/rollback",
+                "POST /api/v1/documents/rollback/mark-as-read",
+                "POST /api/v1/documents/last/mark-as-read");
+        assertThat(abandonedBackup).doesNotExist();
+
+        requests.clear();
+        respondInbox("first", "oversized", "rollback", "last");
+        respond(200, "{\"success\":true}");
+        respondIncomingDocument("oversized", largeNote);
+        respond(200, "{\"success\":true}");
+        respond(200, "{\"success\":true}");
+        respond(200, "{\"success\":true}");
+        var largerBufferPoller = (RecommandService) transactionalProxy(newService(receiver, 4096), transactions);
+
+        largerBufferPoller.receiveDocuments();
+
+        assertThat(committed).containsExactlyInAnyOrder("first", "oversized", "rollback", "last");
+        verify(documents, times(5)).save(any(UblDocument.class));
+        try (var files = Files.walk(backupDirectory)) {
+            assertThat(files.filter(Files::isRegularFile)).containsExactlyInAnyOrder(firstBackup, lastBackup,
+                    backups.backupFilePath(attempted.get("oversized")), backups.backupFilePath(attempted.get("rollback")));
+        }
+        assertThat(abandonedBackup).doesNotExist();
+        assertThat(balance.get()).isEqualTo(-4);
+        assertThat(received.count()).isEqualTo(4);
+        assertThat(requests).extracting(r -> r.method() + " " + r.path()).containsExactly(
+                "GET /api/v1/inbox",
+                "POST /api/v1/documents/first/mark-as-read",
+                "GET /api/v1/documents/oversized",
+                "POST /api/v1/documents/oversized/mark-as-read",
+                "POST /api/v1/documents/rollback/mark-as-read",
+                "POST /api/v1/documents/last/mark-as-read");
+    }
+
+    private void respondInbox(String... ids) {
+        var entries = java.util.Arrays.stream(ids)
+                .map(id -> Map.of("id", id, "direction", "incoming", "receiverId", ID)).toList();
+        respond(200, objectMapper.writeValueAsString(Map.of("success", true, "documents", entries)));
+    }
+
+    private void respondIncomingDocument(String id, String note) {
+        respond(200, objectMapper.writeValueAsString(Map.of("success", true, "document", Map.of(
+                "id", id, "senderId", "0208:0123456789", "receiverId", ID, "xml", "<Invoice><Note>" + note + "</Note></Invoice>"))));
     }
 
     private JsonNode readBody(Request request) {

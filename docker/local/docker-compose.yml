@@ -66,6 +66,7 @@ services:
       RECOMMAND_API_URL: ${RECOMMAND_API_URL:-https://app.recommand.eu}
       RECOMMAND_API_KEY: ${RECOMMAND_API_KEY:-}
       RECOMMAND_API_SECRET: ${RECOMMAND_API_SECRET:-}
+      RECOMMAND_MAX_RESPONSE_BYTES: ${RECOMMAND_MAX_RESPONSE_BYTES:-134217728}
       BACKUP_DATA_DIR: /opt/data/proxy
     volumes:
       - ./opt/data/proxy:/opt/data/proxy
@@ -93,6 +94,7 @@ services:
       KYC_API_URL: ${KYC_API_URL:-http://kyc:8084}
       KYC_AUTH_APP_EXTERNAL_ID: ${KYC_AUTH_APP_EXTERNAL_ID:-b095630d-1bf3-4250-bf9e-2d49e6ce505b}
       PROXY_API_URL: ${PROXY_API_URL:-http://proxy:8086}
+      PROXY_MAX_RESPONSE_BYTES: ${PROXY_MAX_RESPONSE_BYTES:-${RECOMMAND_MAX_RESPONSE_BYTES:-134217728}}
       PROXY_SYNC_DELAY: ${PROXY_SYNC_DELAY:-60000}
       PEPPOL_DIR_URL: ${PEPPOL_DIR_URL:-https://test-directory.peppol.eu}
       OPEN_COLLECTIVE_URL: ${OPEN_COLLECTIVE_URL:-https://api.opencollective.com/graphql/v2/}

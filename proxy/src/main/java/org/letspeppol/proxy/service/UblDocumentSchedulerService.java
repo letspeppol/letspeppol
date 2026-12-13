@@ -252,11 +252,7 @@ public class UblDocumentSchedulerService {
                 null
         );
         loopbackUblDocument = ublDocumentRepository.save(loopbackUblDocument);
-        try {
-            backupService.backupFile(loopbackUblDocument);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        backupService.backupReceivedFile(loopbackUblDocument);
         return loopbackUblDocument.getId().toString();
     }
 }

@@ -2,6 +2,7 @@ package org.letspeppol.proxy.service;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Counter;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,14 +18,67 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ScradaServiceTest {
+    @Test
+    void failedDownloadDoesNotStopScradaInboxAndCommittedDocumentsAreNotDownloadedAgain() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        String recipient = "0208:0123456789";
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/inbound/document/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            requests.add(exchange.getRequestMethod() + " " + path);
+            if (path.endsWith("/confirm")) {
+                exchange.sendResponseHeaders(204, -1);
+            } else if (path.endsWith("/unavailable")) {
+                exchange.sendResponseHeaders(503, -1);
+            } else {
+                boolean inbox = path.endsWith("/unconfirmed");
+                byte[] response = (inbox ? """
+                        {"results":[{"id":"committed","internalNumber":1,"peppolReceiverID":"%s"},
+                        {"id":"unavailable","internalNumber":2},{"id":"available","internalNumber":3}],"__count":3}
+                        """.formatted(recipient) : "<Invoice/>").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", inbox ? "application/json" : "application/xml");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            var receiver = mock(UblDocumentReceiverService.class);
+            when(receiver.hasReceived(AccessPoint.SCRADA, "committed", recipient)).thenReturn(true);
+            doAnswer(call -> {
+                call.<Runnable>getArgument(5).run();
+                return null;
+            }).when(receiver).createAsReceived(any(), any(), eq("<Invoice/>"), eq(AccessPoint.SCRADA), eq("available"), any());
+            var service = new ScradaService(receiver, WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+
+            service.receiveDocuments();
+
+            assertThat(requests).containsExactly("GET /inbound/document/unconfirmed", "PUT /inbound/document/committed/confirm",
+                    "GET /inbound/document/unavailable", "GET /inbound/document/available", "PUT /inbound/document/available/confirm");
+            verify(receiver, never()).createAsReceived(any(), any(), any(), any(), eq("unavailable"), any());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"errorCode\":110554,\"errorType\":1,\"defaultFormat\":\"Already registered\",\"parameters\":[\"0208:0123456789\",\"https://other-smp.example\"],\"innerErrors\":[]}",
@@ -64,7 +118,7 @@ class ScradaServiceTest {
         try {
             var service = new ScradaService(mock(UblDocumentReceiverService.class),
                     WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                    mock(Counter.class), mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
             assertThatThrownBy(() -> service.register(new Registry("0208:0123456789", AccessPoint.NONE, null),
                     new RegistrationRequest("Example", "EN", "BE")))
                     .isInstanceOfSatisfying(AlreadyRegisteredException.class, conflict -> {
@@ -98,7 +152,7 @@ class ScradaServiceTest {
         try {
             var service = new ScradaService(mock(UblDocumentReceiverService.class),
                     WebClient.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                    mock(Counter.class), mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
+                    mock(Counter.class), mock(Counter.class), mock(Counter.class), new JsonMapper());
             var document = new UblDocument();
             document.setId(UUID.randomUUID());
             document.setType(type);
