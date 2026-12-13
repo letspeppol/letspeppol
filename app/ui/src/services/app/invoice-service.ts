@@ -19,6 +19,24 @@ export enum DocumentDirection {
 export enum DocumentType {
   INVOICE = "INVOICE",
   CREDIT_NOTE = "CREDIT_NOTE",
+  SELF_BILLING_INVOICE = "SELF_BILLING_INVOICE",
+  SELF_BILLING_CREDIT_NOTE = "SELF_BILLING_CREDIT_NOTE",
+}
+
+export function isInvoiceType(type?: DocumentType): boolean {
+    return type === DocumentType.INVOICE || type === DocumentType.SELF_BILLING_INVOICE;
+}
+
+export function isCreditNoteType(type?: DocumentType): boolean {
+    return type === DocumentType.CREDIT_NOTE || type === DocumentType.SELF_BILLING_CREDIT_NOTE;
+}
+
+export function isSelfBillingType(type?: DocumentType): boolean {
+    return type === DocumentType.SELF_BILLING_INVOICE || type === DocumentType.SELF_BILLING_CREDIT_NOTE;
+}
+
+export function baseDocumentType(type: DocumentType): DocumentType {
+    return isCreditNoteType(type) ? DocumentType.CREDIT_NOTE : DocumentType.INVOICE;
 }
 
 export interface DocumentQuery {
@@ -28,6 +46,8 @@ export interface DocumentQuery {
     partnerPeppolId?: string;
     invoiceReference?: string;
     paid?: boolean;
+    overdue?: boolean;
+    errored?: boolean;
     read?: boolean;
     draft?: boolean;
     pageable: Pageable;
@@ -128,6 +148,8 @@ export class InvoiceService {
         if (query.partnerPeppolId) search.append("partnerPeppolId", query.partnerPeppolId);
         if (query.invoiceReference) search.append("invoiceReference", query.invoiceReference);
         if (query.paid !== undefined) search.append("paid", String(query.paid));
+        if (query.overdue !== undefined) search.append("overdue", String(query.overdue));
+        if (query.errored !== undefined) search.append("errored", String(query.errored));
         if (query.read !== undefined) search.append("read", String(query.read));
         if (query.draft !== undefined) search.append("draft", String(query.draft));
 

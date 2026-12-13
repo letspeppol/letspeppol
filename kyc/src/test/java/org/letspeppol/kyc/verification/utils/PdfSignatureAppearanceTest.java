@@ -7,12 +7,14 @@ import com.itextpdf.kernel.pdf.StampingProperties;
 import com.itextpdf.signatures.IExternalSignatureContainer;
 import com.itextpdf.signatures.PdfSigner;
 import com.itextpdf.signatures.SignerProperties;
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
-import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.letspeppol.kyc.model.kbo.Company;
+import org.letspeppol.kyc.model.kbo.Director;
+import org.letspeppol.kyc.service.SigningService;
+import org.mockito.InjectMocks;
+import org.mockito.junit.jupiter.MockitoExtension;
+
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,37 +22,18 @@ import java.nio.file.Path;
 import static org.letspeppol.kyc.service.SigningService.SIGNATURE_CONTENT;
 import static org.letspeppol.kyc.service.SigningService.getSignerProperties;
 
-//@Disabled
+@ExtendWith(MockitoExtension.class)
 public class PdfSignatureAppearanceTest {
+
+    @InjectMocks
+    private SigningService signingService;
 
     @Test
     public void fillPdf() throws Exception {
-        File filledPdf = debugOutput("contract_en_filled.pdf");
-        try (InputStream resource = getClass().getResourceAsStream("/docs/LetsPeppol_contract_template.pdf")) {
-            if (resource == null) throw new FileNotFoundException("Classpath resource not found: /docs/LetsPeppol_contract_template.pdf");
-            byte[] bytes = resource.readAllBytes();
-
-            try (PDDocument doc = Loader.loadPDF(bytes)) {
-                PDAcroForm form = doc.getDocumentCatalog().getAcroForm();
-                if (form == null) throw new IllegalStateException("Template has no AcroForm fields");
-
-                form.getField("company").setValue("Banana Corp");
-                form.getField("identification").setValue(
-                        "Banana Corp, a private limited liability company incorporated according to Belgian law, " +
-                        "with registered office at Kerkstraat 42, 1234 Brullelijk, registered at the " +
-                        "Belgian Crossroads Bank for Enterprises under number: 1234.567.890, "+
-                        "hereby duly represented by her director, Wout Schattebout;");
-                form.getField("representative").setValue("Wout Schattebout");
-                form.getField("title").setValue("Director");
-
-                form.refreshAppearances();   // PDFBox 3: regenerate form appearances
-                form.flatten(); //final, non-form PDF
-
-                try (var baos = new FileOutputStream(filledPdf)) {
-                    doc.save(baos);
-                }
-            }
-        }
+        Company company = new Company("0208:1234567890", "1234567890", "BE1234567890", "Banana Corp");
+        company.setAddress("Brullelijk", "1234", "Kerkstraat 42");
+        byte[] contract = signingService.generateFilledContract(new Director("Wout Schattebout", company));
+        Files.write(debugOutput("contract_en_filled.pdf").toPath(), contract);
     }
 
     private static File debugOutput(String fileName) throws IOException {

@@ -33,6 +33,10 @@ public class RateLimiterService {
     private int emailMax;
     @Value("${rate-limit.email.window-seconds:3600}")
     private long emailWindowSeconds;
+    @Value("${rate-limit.contract-prepare.max-attempts:30}")
+    private int contractPrepareMax;
+    @Value("${rate-limit.contract-prepare.window-seconds:3600}")
+    private long contractPrepareWindowSeconds;
 
     private final ConcurrentHashMap<String, Window> windows = new ConcurrentHashMap<>();
 
@@ -50,6 +54,11 @@ public class RateLimiterService {
 
     public void checkPasswordReset(String email) {
         check("password-reset", email, false, emailMax, Duration.ofSeconds(emailWindowSeconds));
+    }
+
+    // Each contract preparation writes a PDF to disk, so it is throttled per client IP.
+    public void checkContractPreparation() {
+        check("contract-prepare", null, true, contractPrepareMax, Duration.ofSeconds(contractPrepareWindowSeconds));
     }
 
     private void check(String bucket, String identifier, boolean includeIp, int maxAttempts, Duration window) {

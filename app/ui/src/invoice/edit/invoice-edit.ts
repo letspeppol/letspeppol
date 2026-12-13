@@ -12,8 +12,8 @@ import {
 import {AlertType} from "../../components/alert/alert";
 import {InvoicePaymentModal} from "./components/modals/invoice-payment-modal";
 import {InvoiceCustomerModal} from "./components/modals/invoice-customer-modal";
-import {InvoiceComposer} from "../invoice-composer";
-import {DocumentDirection, DocumentType, InvoiceService} from "../../services/app/invoice-service";
+import {GENERATED_INVOICE, InvoiceComposer, isGeneratedInvoicePlaceholder, isPdfAttachment} from "../invoice-composer";
+import {baseDocumentType, DocumentDirection, DocumentType, InvoiceService} from "../../services/app/invoice-service";
 import {ValidationResultModal} from "./components/modals/validation-result-modal";
 import {InvoiceModal} from "./components/modals/invoice-modal";
 import {InvoiceAttachmentModal} from "./components/modals/invoice-attachment-modal";
@@ -88,6 +88,61 @@ export class InvoiceEdit {
         this.showCustomerModal();
     }
 
+    async newCreditNoteFromInvoice() {
+        const invoice = this.invoiceContext.selectedInvoice as Invoice;
+        if (!invoice) {
+            return;
+        }
+        this.selectedDocumentType = DocumentType.CREDIT_NOTE;
+        await this.router.load(currentOwnershipRoute('/invoices'));
+        this.invoiceContext.newCreditNoteFromInvoice(invoice);
+    }
+
+    get canCreateCreditNoteFromInvoice(): boolean {
+        const document = this.invoiceContext.selectedDocument;
+        return !!document?.id
+            && document.type === DocumentType.INVOICE
+            && document.direction === DocumentDirection.OUTGOING
+            && !!document.processedOn
+            && !document.processedStatus;
+    }
+
+    async duplicate() {
+        const source = this.invoiceContext.selectedInvoice;
+        const type = this.selectedDocumentType;
+        if (!source) {
+            return;
+        }
+        await this.router.load(currentOwnershipRoute('/invoices'));
+        this.invoiceContext.duplicateDocument(source, type);
+    }
+
+    get canDuplicate() {
+        const document = this.invoiceContext.selectedDocument;
+        return !!document?.id && document.direction === DocumentDirection.OUTGOING && !document.processedStatus
+            && !this.invoiceContext.selfBilling;
+    }
+
+    get hasDeliveryError() {
+        const document = this.invoiceContext.selectedDocument;
+        return document?.direction === DocumentDirection.OUTGOING && !!document.processedStatus;
+    }
+
+    get actionDocumentType(): DocumentType {
+        return baseDocumentType(this.selectedDocumentType);
+    }
+
+    markErrorSeen() {
+        return this.invoiceContext.markErrorSeen(this.invoiceContext.selectedDocument);
+    }
+
+    async resendErrored() {
+        const draft = await this.invoiceContext.createDraftFromErrored(this.invoiceContext.selectedDocument);
+        if (draft) {
+            this.router.load(currentOwnershipRoute(`/invoices/${draft.id}`));
+        }
+    }
+
     addLine() {
         let line: UBLLine;
         const pos = this.invoiceContext.getNextPosition();
@@ -111,12 +166,12 @@ export class InvoiceEdit {
     }
 
     async sendInvoice() {
-        const type = this.selectedDocumentType;
+        const type = this.actionDocumentType;
         const selectedDocument = this.invoiceContext.selectedDocument;
         try {
             this.ea.publish('showOverlay', this.i18n.tr(`overlay.sending.${type}`));
             let doc;
-            if (selectedDocument?.createdExternally && selectedDocument.id) {
+            if (selectedDocument?.id && (selectedDocument.createdExternally || this.invoiceContext.selfBilling)) {
                 doc = await this.invoiceService.sendDocument(selectedDocument.id);
             } else {
                 const xml = this.buildXml();
@@ -156,6 +211,7 @@ export class InvoiceEdit {
     // }
 
     buildXml(): string {
+        if (this.invoiceContext.selfBilling) throw new Error('Creating self-billed documents in the editor is not supported');
         this.normalizeUnitPrices();
         if  (this.selectedDocumentType === DocumentType.INVOICE)  {
             return buildInvoiceXml(this.invoiceContext.selectedInvoice as Invoice)
@@ -222,6 +278,19 @@ export class InvoiceEdit {
 
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+    }
+
+    get hasEmbeddedPdfInvoice(): boolean {
+        const additionalDocumentReferences = this.invoiceContext.selectedInvoice?.AdditionalDocumentReference ?? [];
+        const incoming = this.invoiceContext.selectedDocument?.direction === DocumentDirection.INCOMING;
+        return additionalDocumentReferences.some(additionalDocumentReference =>
+            isPdfAttachment(additionalDocumentReference)
+            && !isGeneratedInvoicePlaceholder(additionalDocumentReference)
+            && (incoming || additionalDocumentReference.ID === GENERATED_INVOICE));
+    }
+
+    get canDownloadPDF(): boolean {
+        return !!this.invoiceContext.selectedDocument?.id && !this.hasEmbeddedPdfInvoice;
     }
 
     async downloadPDF() {
@@ -331,12 +400,7 @@ export class InvoiceEdit {
     }
 
     savePartner() {
-        let partner;
-        if (this.invoiceContext.selectedDocument.direction === DocumentDirection.INCOMING) {
-            partner = this.invoiceContext.mapPartner(this.invoiceContext.selectedInvoice.AccountingSupplierParty.Party);
-        } else {
-            partner = this.invoiceContext.mapPartner(this.invoiceContext.selectedInvoice.AccountingCustomerParty.Party);
-        }
+        const partner = this.invoiceContext.mapPartner(this.invoiceContext.partnerParty);
         this.partnerService.createPartner(partner)
             .then(() => {
                 this.ea.publish('alert', {alertType: AlertType.Success, text: this.i18n.tr('alert.partner.created')});
@@ -392,6 +456,8 @@ export class InvoiceEdit {
     }
 
     get isValid() {
+        // Uploaded self-billing uses the stored XML and network validation, not editor rules.
+        if (this.invoiceContext.selfBilling && this.invoiceContext.selectedDocument?.id) return true;
         return isInvoiceValid(
             this.invoiceContext.selectedInvoice,
             this.invoiceContext.lines,

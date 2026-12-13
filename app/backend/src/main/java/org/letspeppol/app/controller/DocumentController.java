@@ -74,6 +74,8 @@ public class DocumentController {
                                     @RequestParam(required = false) String partnerPeppolId,
                                     @RequestParam(required = false) String invoiceReference,
                                     @RequestParam(required = false) Boolean paid,
+                                    @RequestParam(required = false) Boolean overdue,
+                                    @RequestParam(required = false) Boolean errored,
                                     @RequestParam(required = false) Boolean read,
                                     @RequestParam(required = false) Boolean draft,
                                     Pageable pageable
@@ -87,6 +89,8 @@ public class DocumentController {
         filter.setPartnerPeppolId(partnerPeppolId != null && !partnerPeppolId.isBlank() ? partnerPeppolId.trim() : null);
         filter.setInvoiceReference(invoiceReference != null && !invoiceReference.isBlank() ? invoiceReference.trim() : null);
         filter.setPaid(paid);
+        filter.setOverdue(overdue);
+        filter.setErrored(errored);
         filter.setRead(read);
         filter.setDraft(draft);
         Pageable cappedPageable = capPageSize(pageable);
@@ -213,7 +217,7 @@ public class DocumentController {
                                          @RequestParam(required = false, defaultValue = "FINAL") UblInvoicePdfService.RenderMode mode) { // Will be used later for proforma
         String peppolId = JwtUtil.getPeppolId(jwt);
         DocumentDto doc = documentService.findById(peppolId, id);
-        UblInvoicePdfService.RenderMode renderMode = doc.scheduledOn() == null ? UblInvoicePdfService.RenderMode.DRAFT : UblInvoicePdfService.RenderMode.FINAL;
+        UblInvoicePdfService.RenderMode renderMode = doc.draftedOn() != null ? UblInvoicePdfService.RenderMode.DRAFT : UblInvoicePdfService.RenderMode.FINAL;
         byte[] pdf = ublInvoicePdfService.toPdf(doc.ubl(), renderMode);
 
         return ResponseEntity.ok()
