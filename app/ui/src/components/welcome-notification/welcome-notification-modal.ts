@@ -9,6 +9,7 @@ import {
     WelcomeNotificationService,
     WelcomeNotificationsResponse
 } from "../../services/app/welcome-notification-service";
+import {SponsorPaymentModal} from "../donations/sponsor-payment-modal";
 import {onModalEnter} from "../util/modal-keyboard";
 import {LoginService} from "../../services/app/login-service";
 
@@ -18,6 +19,7 @@ export class WelcomeNotificationModal {
     private readonly i18n = resolve(I18N);
     private readonly welcomeNotificationService = resolve(WelcomeNotificationService);
     private readonly loginService = resolve(LoginService);
+    private sponsorPaymentModal!: SponsorPaymentModal;
     private currentResponse?: WelcomeNotificationsResponse;
     private seenIds = new Set<number>();
     private pendingSeenIds = new Set<number>();
@@ -44,6 +46,16 @@ export class WelcomeNotificationModal {
 
     get hasNext() {
         return this.index < this.notifications.length - 1;
+    }
+
+    get canDonate() {
+        return this.loginService.authenticated && this.current?.actionKey === "OPEN_DONATION";
+    }
+
+    openDonation() {
+        if (!this.canDonate) return;
+        this.complete();
+        void this.sponsorPaymentModal.showModal();
     }
 
     @watch((vm: WelcomeNotificationModal) => vm.loginService.authenticated)

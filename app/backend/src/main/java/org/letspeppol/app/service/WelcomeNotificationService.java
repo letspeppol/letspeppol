@@ -54,7 +54,8 @@ public class WelcomeNotificationService {
                 notification.getHtmlCodeNl(),
                 notification.getHtmlCodeFr(),
                 notification.getHtmlCodeDe(),
-                notification.getNotificationGroup()
+                notification.getNotificationGroup(),
+                notification.getActionKey()
         );
     }
 }
