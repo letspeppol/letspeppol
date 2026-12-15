@@ -310,22 +310,13 @@ public class ScradaService implements AccessPointServiceInterface {
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void receiveDocuments() {
-        UnconfirmedInboundDocuments inbox;
-        try {
-            inbox = scradaWebClient
-                    .get()
-                    .uri("/inbound/document/unconfirmed")
-                    .retrieve()
-                    .bodyToMono(UnconfirmedInboundDocuments.class)
-                    .blockOptional()
-                    .orElseThrow(() -> new IllegalStateException("Empty response from Scrada get unconfirmed inbound documents"));
-        } catch (WebClientResponseException e) { // HTTP error (non-2xx)
-            log.error("Scrada inbound API error {} {}: {}", e.getStatusCode().value(), e.getStatusText(), e.getResponseBodyAsString(), e);
-            throw new RuntimeException("Scrada API error: " + e.getStatusCode(), e);
-        } catch (Exception e) { // timeouts, connection issues, deserialization errors, etc.
-            log.error("Scrada inbound API call error {}", e.toString(), e);
-            throw new RuntimeException("Failed to call Scrada API", e);
-        }
+        UnconfirmedInboundDocuments inbox = scradaWebClient
+                .get()
+                .uri("/inbound/document/unconfirmed")
+                .retrieve()
+                .bodyToMono(UnconfirmedInboundDocuments.class)
+                .blockOptional()
+                .orElseThrow(() -> new IllegalStateException("Empty response from Scrada get unconfirmed inbound documents"));
         for (InboundDocument document : inbox.results()) {
             failureMonitor.receiveInboxItem(AccessPoint.SCRADA, document.id(), () -> receiveInboxDocument(document));
         }

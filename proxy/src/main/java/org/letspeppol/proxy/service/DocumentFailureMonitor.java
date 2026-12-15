@@ -8,27 +8,30 @@ import org.letspeppol.proxy.model.AccessPoint;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
+import java.io.IOException;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 @Slf4j
 @Component
 public class DocumentFailureMonitor {
 
+    private static final int INBOX_TRANSPORT_FAILURE_THRESHOLD = 3;
+
     public enum SendReason {
-        SENDER_NOT_REGISTERED, ACCESS_POINT_UNAVAILABLE, PROVIDER_REJECTED,
-        AUTHORIZATION_RETRY, AUTHORIZATION_FAILED, SEND_ATTEMPT_FAILED, SEND_DEFERRED,
-        DELIVERY_REJECTED, DELIVERY_STATUS_UNAVAILABLE
+        AUTHORIZATION_RETRY, SEND_ATTEMPT_FAILED, SEND_DEFERRED, DELIVERY_STATUS_UNAVAILABLE
     }
 
     private final Map<AccessPoint, Counter> importFailures = new EnumMap<>(AccessPoint.class);
     private final Map<AccessPoint, Counter> sendFailures = new EnumMap<>(AccessPoint.class);
+    // Only the fixed-delay inbox scheduler updates these streaks.
+    private final Map<AccessPoint, Integer> inboxTransportFailures = new EnumMap<>(AccessPoint.class);
 
     public DocumentFailureMonitor(MeterRegistry registry) {
         // Register zero values so the first failure is visible to an increase() query after scraping.
@@ -56,10 +59,22 @@ public class DocumentFailureMonitor {
                 documentId, importReason(error), accessPoint);
     }
 
+    public void inboxPollSucceeded(AccessPoint accessPoint) {
+        inboxTransportFailures.remove(accessPoint);
+    }
+
     public void inboxPollFailed(AccessPoint accessPoint, Exception error) {
+        Throwable cause = NestedExceptionUtils.getMostSpecificCause(error);
+        if (error instanceof WebClientRequestException && (cause instanceof IOException || cause instanceof TimeoutException)) {
+            if (inboxTransportFailures.merge(accessPoint, 1, Integer::sum) < INBOX_TRANSPORT_FAILURE_THRESHOLD) {
+                return;
+            }
+        } else {
+            inboxTransportFailures.remove(accessPoint);
+        }
         importFailures.get(accessPoint).increment();
         log.error("PEPPOL_IMPORT_FAILED document=- reason=inbox_poll_failed accessPoint={} cause={}",
-                accessPoint, importReason(error));
+                accessPoint, importReason(error), error);
     }
 
     private String importReason(Throwable error) {
@@ -79,19 +94,5 @@ public class DocumentFailureMonitor {
         sendFailures.get(accessPoint).increment();
         log.error("PEPPOL_OUTBOUND_FAILED document={} reason={} accessPoint={}",
                 documentId, reason.name().toLowerCase(Locale.ROOT), accessPoint);
-    }
-
-    public void terminalSendFailed(AccessPoint accessPoint, UUID documentId, SendReason reason) {
-        if (TransactionSynchronizationManager.isActualTransactionActive()
-                && TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    sendFailed(accessPoint, documentId, reason);
-                }
-            });
-        } else {
-            sendFailed(accessPoint, documentId, reason);
-        }
     }
 }
