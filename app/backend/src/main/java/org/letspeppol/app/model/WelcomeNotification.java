@@ -34,4 +34,7 @@ public class WelcomeNotification extends GenericEntity {
     @JdbcType(PostgreSQLEnumJdbcType.class)
     @Column(nullable = false)
     private NotificationGroup notificationGroup = NotificationGroup.USER;
+
+    @Column(length = 32)
+    private String actionKey;
 }

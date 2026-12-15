@@ -1,4 +1,4 @@
-import {IDisposable, IEventAggregator} from "aurelia";
+import {watch} from "aurelia";
 import {resolve} from "@aurelia/kernel";
 import {I18N} from "@aurelia/i18n";
 import {
@@ -9,18 +9,17 @@ import {
     WelcomeNotificationService,
     WelcomeNotificationsResponse
 } from "../../services/app/welcome-notification-service";
+import {SponsorPaymentModal} from "../donations/sponsor-payment-modal";
 import {onModalEnter} from "../util/modal-keyboard";
 import {LoginService} from "../../services/app/login-service";
 
-const SHOW_WELCOME_NOTIFICATIONS = "showWelcomeNotifications";
 type SupportedLocale = "en" | "nl" | "fr" | "de";
 
 export class WelcomeNotificationModal {
-    private readonly ea: IEventAggregator = resolve(IEventAggregator);
     private readonly i18n = resolve(I18N);
     private readonly welcomeNotificationService = resolve(WelcomeNotificationService);
     private readonly loginService = resolve(LoginService);
-    private showSubscription?: IDisposable;
+    private sponsorPaymentModal!: SponsorPaymentModal;
     private currentResponse?: WelcomeNotificationsResponse;
     private seenIds = new Set<number>();
     private pendingSeenIds = new Set<number>();
@@ -31,14 +30,7 @@ export class WelcomeNotificationModal {
     index = 0;
 
     bound() {
-        this.showSubscription = this.ea.subscribe(SHOW_WELCOME_NOTIFICATIONS, () => this.showWelcomeNotifications());
-        if (this.shouldResumeAfterRefresh()) {
-            this.showWelcomeNotifications();
-        }
-    }
-
-    unbinding() {
-        this.showSubscription?.dispose();
+        void this.showWelcomeNotifications();
     }
 
     get current() {
@@ -56,8 +48,19 @@ export class WelcomeNotificationModal {
         return this.index < this.notifications.length - 1;
     }
 
+    get canDonate() {
+        return this.loginService.authenticated && this.current?.actionKey === "OPEN_DONATION";
+    }
+
+    openDonation() {
+        if (!this.canDonate) return;
+        this.complete();
+        void this.sponsorPaymentModal.showModal();
+    }
+
+    @watch((vm: WelcomeNotificationModal) => vm.loginService.authenticated)
     async showWelcomeNotifications() {
-        if (this.loading) {
+        if (this.loading || !this.loginService.authenticated || localStorage.getItem(SEEN_NOTIFICATION_KEY) === "true") {
             return;
         }
         this.loading = true;
@@ -152,12 +155,6 @@ export class WelcomeNotificationModal {
         return companyGroup === "SPONSOR" || companyGroup === "ONCE" || notificationGroup === "ONCE";
     }
 
-    private shouldResumeAfterRefresh() {
-        return this.loginService.authenticated
-            && localStorage.getItem(SEEN_NOTIFICATION_KEY) !== "true"
-            && !window.location.pathname.endsWith("/login");
-    }
-
     private selectedLocale(): SupportedLocale {
         const locale = (localStorage.getItem("locale") || this.i18n.getLocale() || "en")
             .slice(0, 2)
@@ -183,5 +180,3 @@ export class WelcomeNotificationModal {
         }
     }
 }
-
-export {SHOW_WELCOME_NOTIFICATIONS};
