@@ -492,22 +492,15 @@ public class RecommandService implements AccessPointServiceInterface {
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED) // The receiver commits each document separately.
     public void receiveDocuments() {
-        InboxResponse inbox;
-        try {
-            inbox = recommandWebClient
-                    .get()
-                    .uri("/inbox")
-                    .retrieve()
-                    .bodyToMono(InboxResponse.class)
-                    .blockOptional()
-                    .orElseThrow(() -> new IllegalStateException("Empty response from Recommand inbox"));
-            if (!inbox.success() || inbox.documents() == null) {
-                throw new IllegalStateException("Recommand did not return inbox documents");
-            }
-        } catch (WebClientResponseException e) {
-            throw apiFailure("get inbox", e);
-        } catch (Exception e) {
-            throw callFailure("get inbox", e);
+        InboxResponse inbox = recommandWebClient
+                .get()
+                .uri("/inbox")
+                .retrieve()
+                .bodyToMono(InboxResponse.class)
+                .blockOptional()
+                .orElseThrow(() -> new IllegalStateException("Empty response from Recommand inbox"));
+        if (!inbox.success() || inbox.documents() == null) {
+            throw new IllegalStateException("Recommand did not return inbox documents");
         }
 
         for (var document : inbox.documents()) {

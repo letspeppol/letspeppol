@@ -48,8 +48,8 @@ Grafana has two separate warnings for failures recorded in the last 15 minutes:
 
 | Alert | What it covers | Explore filter |
 |-------|----------------|----------------|
-| **Peppol invoice import failures** | Provider inbox polling or item failures, including failed downloads, imports and acknowledgements. Recommand and Scrada continue with other items; failed downloads stay unacknowledged. On retry, committed documents are acknowledged without downloading them again. | `{source="proxy"} |= "PEPPOL_IMPORT_FAILED"` |
-| **Peppol invoice send failures** | Failed send attempts (including authorization retries), terminal provider rejections, and failed delivery-status checks. A failed check means the outcome is unknown, not necessarily that delivery failed. | `{source="proxy"} |= "PEPPOL_OUTBOUND_FAILED"` |
+| **Peppol invoice import failures** | Inbox transport failures are reported starting with the third consecutive failed poll per access point; a successful poll resets the count. Other poll failures and individual download, import or acknowledgement failures are reported immediately. Failed downloads stay unacknowledged and other inbox items continue. | `{source="proxy"} |= "PEPPOL_IMPORT_FAILED"` |
+| **Peppol invoice send failures** | Operational failures where sending is deferred or the outcome is unknown, including authorization retries and failed delivery-status checks. Terminal failures are stored on the invoice for the user and are not logged or sent to Discord. | `{source="proxy"} |= "PEPPOL_OUTBOUND_FAILED"` |
 
 Both use the Peppol alert relay and the existing Discord webhook; other alerts still go directly through `ops-discord`. The relay adds an Explore link and up to five matching entries from the last 15 minutes. The preview shows only UTC timestamps and mapped reasons, never IDs, raw logs or invoice data. If Loki is unavailable, the warning and link still go out.
 

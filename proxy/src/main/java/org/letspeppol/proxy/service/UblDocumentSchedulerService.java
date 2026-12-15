@@ -73,14 +73,12 @@ public class UblDocumentSchedulerService {
         if (accessPoint == AccessPoint.NONE) {
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, "Proxy error : PeppolId is not registered to send"));
-            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), SENDER_NOT_REGISTERED);
             return;
         }
         AccessPointServiceInterface service = accessPointServiceRegistry.get(accessPoint);
         if (service == null) {
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, "Proxy error : Peppol Access Point not active"));
-            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), ACCESS_POINT_UNAVAILABLE);
             return;
         }
         if (ublDocument.getPartnerPeppolId().equals(ublDocument.getOwnerPeppolId())) {
@@ -112,9 +110,6 @@ public class UblDocumentSchedulerService {
             clearAuthorizationFailures(ublDocument);
             pickedUp(ublDocument, accessPoint, null);
             delivered(ublDocument, new StatusReport(false, e.getMessage()));
-            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), PROVIDER_REJECTED);
-            log.warn("PEPPOL_SEND_FAILED document={} accessPoint={} reason={}",
-                    ublDocument.getId(), accessPoint, e.getMessage());
             return;
         } catch (RuntimeException e) {
             failureMonitor.sendFailed(accessPoint, ublDocument.getId(), SEND_ATTEMPT_FAILED);
@@ -169,9 +164,6 @@ public class UblDocumentSchedulerService {
         }
         pickedUp(document, accessPoint, null);
         delivered(document, new StatusReport(false, message));
-        failureMonitor.terminalSendFailed(accessPoint, document.getId(), companyMissing ? SENDER_NOT_REGISTERED : AUTHORIZATION_FAILED);
-        log.error("PEPPOL_SEND_AUTHORIZATION_FAILED document={} sender={} accessPoint={} httpStatus=401 companyMissing={} reason={}",
-                document.getId(), document.getOwnerPeppolId(), accessPoint, companyMissing, message);
     }
 
     private void clearAuthorizationFailures(UblDocument document) {
@@ -218,7 +210,6 @@ public class UblDocumentSchedulerService {
         AccessPointServiceInterface service = accessPointServiceRegistry.get(accessPoint);
         if (service == null) {
             delivered(ublDocument, new StatusReport(false, "Proxy error : Peppol Access Point no longer active"));
-            failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), ACCESS_POINT_UNAVAILABLE);
             return;
         }
         StatusReport statusReport;
@@ -230,9 +221,6 @@ public class UblDocumentSchedulerService {
         }
         if (statusReport != null) {
             delivered(ublDocument, statusReport);
-            if (!statusReport.success()) {
-                failureMonitor.terminalSendFailed(accessPoint, ublDocument.getId(), DELIVERY_REJECTED);
-            }
         }
     }
 
@@ -248,6 +236,7 @@ public class UblDocumentSchedulerService {
     }
 
     private void delivered(UblDocument ublDocument, StatusReport statusReport) {
+        // Terminal failures belong on the invoice for the user, not in operational alerts.
         ublDocument.setProcessedOn(Instant.now());
         ublDocument.setProcessedStatus( statusReport.success() ? null : statusReport.statusMessage() );
         if (ublDocument.getDownloadCount() < 0) { //Set to No-Archive

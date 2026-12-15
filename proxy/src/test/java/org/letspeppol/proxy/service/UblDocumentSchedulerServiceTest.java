@@ -64,8 +64,7 @@ class UblDocumentSchedulerServiceTest {
         assertThat(document.getAccessPointDetails()).isNull();
         assertThat(other.getAccessPointId()).isEqualTo("accepted-document");
         assertThat(balance.get()).isEqualTo(-1); // Only the accepted document is charged.
-        verify(failureMonitor).terminalSendFailed(AccessPoint.RECOMMAND, document.getId(), PROVIDER_REJECTED);
-        verifyNoMoreInteractions(failureMonitor);
+        verifyNoInteractions(failureMonitor);
         verify(registry, never()).markNotRegistered(any(), any());
     }
 
@@ -83,7 +82,7 @@ class UblDocumentSchedulerServiceTest {
     }
 
     @Test
-    void reportsNegativeDeliveryStatusButNotPendingOrSuccessfulDelivery() {
+    void recordsNegativeDeliveryStatusWithoutAnOperationalAlert() {
         document.setAccessPoint(AccessPoint.SCRADA);
         UblDocument pending = outgoing("0208:0123456789");
         pending.setAccessPoint(AccessPoint.SCRADA);
@@ -100,8 +99,7 @@ class UblDocumentSchedulerServiceTest {
         assertThat(document.getProcessedStatus()).isEqualTo("Provider delivery failed");
         assertThat(pending.getProcessedOn()).isNull();
         assertThat(delivered.getProcessedOn()).isNotNull();
-        verify(failureMonitor).terminalSendFailed(AccessPoint.SCRADA, document.getId(), DELIVERY_REJECTED);
-        verifyNoMoreInteractions(failureMonitor);
+        verifyNoInteractions(failureMonitor);
     }
 
     @Test
@@ -138,7 +136,7 @@ class UblDocumentSchedulerServiceTest {
         assertThat(document.getProcessedStatus()).contains("could not be authorized", "retry limit reached");
         assertThat(document.getAccessPoint()).isEqualTo(AccessPoint.RECOMMAND);
         verify(failureMonitor, times(2)).sendFailed(AccessPoint.RECOMMAND, document.getId(), AUTHORIZATION_RETRY);
-        verify(failureMonitor).terminalSendFailed(AccessPoint.RECOMMAND, document.getId(), AUTHORIZATION_FAILED);
+        verifyNoMoreInteractions(failureMonitor);
     }
 
     @Test

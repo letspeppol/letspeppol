@@ -1,7 +1,7 @@
 package org.letspeppol.proxy.config;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.letspeppol.proxy.model.AccessPoint;
 import org.letspeppol.proxy.service.AccessPointServiceInterface;
 import org.letspeppol.proxy.service.DocumentFailureMonitor;
 import org.letspeppol.proxy.service.UblDocumentSchedulerService;
@@ -11,7 +11,6 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 @RequiredArgsConstructor
-@Slf4j
 @Component
 public class Scheduler {
     private final UblDocumentSchedulerService ublDocumentSchedulerService;
@@ -31,11 +30,12 @@ public class Scheduler {
     @Scheduled(fixedDelayString = "${scheduler.receive.delay-ms:300000}")
     public void receiveNewDocuments() {
         for (AccessPointServiceInterface accessPointService : accessPointServices) {
+            AccessPoint accessPoint = accessPointService.getType();
             try {
                 accessPointService.receiveDocuments();
+                failureMonitor.inboxPollSucceeded(accessPoint);
             } catch (Exception e) {
-                failureMonitor.inboxPollFailed(accessPointService.getType(), e);
-                log.error("Failed to receive documents from access point {}", accessPointService.getType(), e);
+                failureMonitor.inboxPollFailed(accessPoint, e);
             }
         }
     }

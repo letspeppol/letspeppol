@@ -10,6 +10,7 @@ import java.util.List;
 
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,12 +22,17 @@ class SchedulerTest {
         AccessPointServiceInterface recommandService = mock(AccessPointServiceInterface.class);
         AccessPointServiceInterface scradaService = mock(AccessPointServiceInterface.class);
 
-        Scheduler scheduler = new Scheduler(documentSchedulerService, List.of(recommandService, scradaService),
-                mock(DocumentFailureMonitor.class));
+        when(recommandService.getType()).thenReturn(AccessPoint.RECOMMAND);
+        when(scradaService.getType()).thenReturn(AccessPoint.SCRADA);
+        var monitor = mock(DocumentFailureMonitor.class);
+
+        Scheduler scheduler = new Scheduler(documentSchedulerService, List.of(recommandService, scradaService), monitor);
         scheduler.receiveNewDocuments();
 
         verify(recommandService).receiveDocuments();
         verify(scradaService).receiveDocuments();
+        verify(monitor).inboxPollSucceeded(AccessPoint.RECOMMAND);
+        verify(monitor).inboxPollSucceeded(AccessPoint.SCRADA);
     }
 
     @Test
@@ -37,6 +43,7 @@ class SchedulerTest {
         var failure = new RuntimeException("Recommand unavailable");
         doThrow(failure).when(recommandService).receiveDocuments();
         when(recommandService.getType()).thenReturn(AccessPoint.RECOMMAND);
+        when(scradaService.getType()).thenReturn(AccessPoint.SCRADA);
         var monitor = mock(DocumentFailureMonitor.class);
 
         Scheduler scheduler = new Scheduler(documentSchedulerService, List.of(recommandService, scradaService), monitor);
@@ -45,5 +52,7 @@ class SchedulerTest {
         verify(recommandService).receiveDocuments();
         verify(scradaService).receiveDocuments();
         verify(monitor).inboxPollFailed(AccessPoint.RECOMMAND, failure);
+        verify(monitor).inboxPollSucceeded(AccessPoint.SCRADA);
+        verify(monitor, never()).inboxPollSucceeded(AccessPoint.RECOMMAND);
     }
 }
