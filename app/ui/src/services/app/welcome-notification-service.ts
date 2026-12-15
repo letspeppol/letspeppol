@@ -13,7 +13,8 @@ export interface WelcomeNotificationDto {
     htmlCodeNl: string,
     htmlCodeFr: string,
     htmlCodeDe: string,
-    notificationGroup: NotificationGroup
+    notificationGroup: NotificationGroup,
+    actionKey?: string | null
 }
 
 export interface WelcomeNotificationsResponse {

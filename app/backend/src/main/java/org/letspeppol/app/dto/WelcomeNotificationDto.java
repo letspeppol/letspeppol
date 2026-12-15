@@ -8,6 +8,7 @@ public record WelcomeNotificationDto(
         String htmlCodeNl,
         String htmlCodeFr,
         String htmlCodeDe,
-        NotificationGroup notificationGroup
+        NotificationGroup notificationGroup,
+        String actionKey
 ) {
 }
