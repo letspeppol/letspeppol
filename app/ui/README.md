@@ -22,10 +22,9 @@ Make sure you have the following tools installed:
 * `npm run translations:sort` to sort all locale keys recursively
 
 ## Web-eID
-* Install the web-eid plugin via https://www.id.ee/en/article/install-id-software
-* Make sure you install the browser extension, you can find the instructions on the same page
-* Restart your browser!
-* Verify whether the plugin works at https://www.id.ee/en/article/test-your-id-card
+* Follow the [Let’s Peppol onboarding instructions](https://be.letspeppol.org/onboarding) to install the desktop software for your operating system and enable the Web eID browser extension.
+* Restart your browser, connect your card reader, and insert your Belgian eID.
+* Open `/onboarding` on your local HTTPS instance and select **Check Web eID** to verify the setup.
 
 ## Nix development environment
 
