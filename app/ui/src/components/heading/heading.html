@@ -2,7 +2,7 @@
 <import from="../theme/theme-selector"></import>
 
 <header class="app-header">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+    <div class="header-bar">
         <div class="brand">
             <img src.bind="this.theme.themeDark?'logo-dark.png':'logo.png'" class="logo" height="30" alt="Let’s Peppol" t="[alt]navigation.brand-alt" />
             <i data-lucide="menu"></i>
@@ -37,7 +37,7 @@
             </nav>
         </div>
 
-        <div style="display: flex; align-items: center; gap: var(--space-06); padding: var(--space-09) var(--space-12)">
+        <div class="header-tools">
             <div if.bind="ownerships.length > 1 || canAddOwnership" class="heading-switcher-group" new-feature="add-account">
                 <button if.bind="canAddOwnership"
                         type="button"
